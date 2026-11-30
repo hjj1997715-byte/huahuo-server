@@ -6,7 +6,7 @@ import type pg from 'pg';
 import type { StorageJobs } from '../storage/jobs.js';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type TaskRow, hash, event, enqueueIntent, retryDelay,linkExtractionKind,parserRequestId,funAsrTaskKind,isFunAsrTask } from './model.js';
+import { type TaskRow, hash, event, enqueueIntent, retryDelay,linkExtractionKind,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask } from './model.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import { UnavailableTagExtractor, extractBoundedTags, validateTagLabels, type TagExtractor } from '../content-assets/tag-extractor.js';
@@ -30,7 +30,7 @@ export class TaskEngine {
   readonly nodeJobs?: ProcessingNodeJobs,
   readonly metrics?: TaskMetrics,
   readonly asr?: ExternalTaskExecutor,
-  readonly recordingOutline: TaskExecutor = new RecordingOutlineJobs(pool),
+  readonly recordingOutline: Pick<RecordingOutlineJobs,'execute'> = new RecordingOutlineJobs(pool),
   readonly linkJobs?: LinkExtractionJobs,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
@@ -74,7 +74,7 @@ export class TaskEngine {
   const state=t.external_state!=='none'?'reconciling':retry?'retry_scheduled':'failed';
   await tx.query("UPDATE task_attempts SET state='failed',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt,code]);
   if(state==='failed'){
-   if(t.kind===recordingOutlineKind)await failRecordingOutlineRun(tx,t.id,code);
+   if(t.kind===recordingOutlineKind||t.kind===linkOutlineKind)await failRecordingOutlineRun(tx,t.id,code);
    await finalizeUnsuccessfulTaskTx(tx,t,{state,errorCode:code,retryable});
   }
   else{
@@ -123,7 +123,10 @@ export class TaskEngine {
    if(!this.asr)throw new Error('FUNASR_WORKER_NOT_CONFIGURED');
    return this.asr.execute(a);
   }
-  if(a.task.kind===recordingOutlineKind){const result=await this.recordingOutline.execute(a);return this.finish(a,result.digest,result.bytes);}
+  if(a.task.kind===recordingOutlineKind||a.task.kind===linkOutlineKind){
+   const result=await this.recordingOutline.execute(a);
+   return this.finish(a,result.digest,result.bytes,result.apply);
+  }
   if(a.task.kind==='processing.node-start'&&this.nodeJobs){const result=await this.nodeJobs.execute(a);return this.finish(a,result.digest,result.bytes);}
   if(a.task.kind==='text.ingest'&&this.textIngestion){const result=await this.textIngestion.execute(a);return this.finish(a,result.digest,result.bytes);}
   if(a.task.kind.startsWith('storage.')&&this.storage){const result=await this.storage.execute(a);return this.finish(a,result.digest,result.bytes);}

@@ -3,11 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { transaction, assertScope, audit, DomainError, type Scope } from '../identity/store.js';
 import { idempotent } from '../../lib/idempotency.js';
 import type { AdminScope } from '../admin/service.js';
-import { type TaskRow, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, isFunAsrTask } from './model.js';
+import { type TaskRow, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, linkOutlineKind, isFunAsrTask } from './model.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import {resolveTraceId} from '../../lib/trace.js';
+function supportsRuntimeRetry(t: TaskRow) {
+ return t.kind === 'demo.digest' || t.kind === linkOutlineKind;
+}
 export class TaskService {
  constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
  async authorized(tx:pg.PoolClient,scope:Scope,id:string,locking=false) {
@@ -28,7 +31,7 @@ export class TaskService {
    });
   });
  }
- async detail(scope:Scope,id:string){return transaction(this.pool,async tx=>{const t=await this.authorized(tx,scope,id);return {task:taskDto(t),retryActions:[{action:'runtime',title:'重试',allowed:t.kind==='demo.digest'&&t.state==='failed'&&t.retryable&&t.external_state==='none'&&t.attempt_no<9}]};});}
+ async detail(scope:Scope,id:string){return transaction(this.pool,async tx=>{const t=await this.authorized(tx,scope,id);return {task:taskDto(t),retryActions:[{action:'runtime',title:'重试',allowed:supportsRuntimeRetry(t)&&t.state==='failed'&&t.retryable&&t.external_state==='none'&&t.attempt_no<9}]};});}
  async running(scope:Scope){return transaction(this.pool,async tx=>{await assertScope(tx,scope);const r=await tx.query<TaskRow>("SELECT t.* FROM tasks t LEFT JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id WHERE t.user_id=$1 AND ((t.workspace_id IS NULL AND t.kind=ANY($2::text[])) OR w.state='ready') AND t.state NOT IN ('succeeded','failed','cancelled') ORDER BY t.created_at LIMIT 100",[scope.userId,accountAssetTaskKinds]);return {items:r.rows.map(taskDto)};});}
  async events(scope:Scope,id:string,after:number,limit:number){return transaction(this.pool,async tx=>{await this.authorized(tx,scope,id);const r=await tx.query('SELECT sequence,state,created_at FROM task_events WHERE task_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3',[id,after,limit+1]);const items=r.rows.slice(0,limit).map(e=>({sequence:e.sequence,state:e.state,createdAt:e.created_at.toISOString()}));return {taskId:id,items,nextSequence:items.at(-1)?.sequence??after,hasMore:r.rows.length>limit};});}
  async result(scope:Scope,id:string){return transaction(this.pool,async tx=>{const t=await this.authorized(tx,scope,id);if(t.state!=='succeeded')throw new DomainError(409,'TASK_RESULT_NOT_READY');const r=await tx.query('SELECT id,digest,byte_count FROM task_results WHERE task_id=$1 AND id=$2',[id,t.result_id]);if(!r.rows[0])throw new DomainError(409,'TASK_RESULT_NOT_READY');return {taskId:id,resultId:r.rows[0].id,digest:r.rows[0].digest,byteCount:r.rows[0].byte_count};});}
@@ -42,7 +45,7 @@ export class TaskService {
  });}
  async change(tx:pg.PoolClient,t:TaskRow,action:'cancel'|'retry') {
   if(action==='retry'){
-   if(t.state!=='failed'||!t.retryable||t.external_state!=='none'||t.kind!=='demo.digest')throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
+   if(t.state!=='failed'||!t.retryable||t.external_state!=='none'||!supportsRuntimeRetry(t))throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
    if(t.attempt_no>=9)throw new DomainError(409,'TASK_ATTEMPT_LIMIT');
    // A terminal failure releases the old reservation. A new execution must
    // reserve the same amount again, within this task mutation's transaction.

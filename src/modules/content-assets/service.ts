@@ -478,7 +478,15 @@ export class ContentAssetService {
  }
  async updateContentAsset(scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string,key:string){
   return transaction(this.pool,async tx=>{
-   await assertScope(tx,scope);await this.lockTree(tx,scope.userId,true);
+   await assertScope(tx,scope);
+   return this.updateAssetInTransaction(tx,scope,id,input,ifMatch,key);
+  });
+ }
+ async applyLinkOutline(tx:pg.PoolClient,scope:Scope,id:string,rawRevision:string,outlineRevision:string,markdown:string){
+  return this.updateAssetInTransaction(tx,scope,id,{parts:{outline:markdown}},undefined,undefined,{rawRevision,outlineRevision});
+ }
+ private async updateAssetInTransaction(tx:pg.PoolClient,scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string|undefined,key:string|undefined,expected?:{rawRevision:string;outlineRevision:string}){
+   await this.lockTree(tx,scope.userId,true);
    checkContentAssetParts(input.parts??{},'input');
    // Existing image pins can survive a partial body edit. Serialize their writes
    // before the contentAsset row, just like new upload claims; title-only edits need neither.
@@ -495,9 +503,14 @@ export class ContentAssetService {
    return idempotent(tx,this.secret,scope.userId,'content-asset.update',key,{id,input:normalized,ifMatch},async()=>{
     const asset=await this.findContentAsset(tx,scope,id,'FOR UPDATE OF asset');
     if(!asset||asset.state!=='active')throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
-    if(asset.etag!==ifMatch)throw new DomainError(412,'CONTENT_ASSET_REVISION_MISMATCH');
+    if(!expected && asset.etag!==ifMatch)throw new DomainError(412,'CONTENT_ASSET_REVISION_MISMATCH');
     if (input.folderId !== undefined) await this.assertActiveFolder(tx, scope.userId, input.folderId);
     const previous=(await tx.query<{part:string;part_revision_id:string;revision:number;content_markdown:string}>('SELECT part,part_revision_id,revision,content_markdown FROM content_asset_parts WHERE content_asset_id=$1',[id])).rows;
+    if(expected && (asset.source_kind!=='link'
+      || previous.find(p=>p.part==='raw')?.part_revision_id!==expected.rawRevision
+      || previous.find(p=>p.part==='outline')?.part_revision_id!==expected.outlineRevision)){
+     throw new DomainError(409,'AI_TEMPLATE_SOURCE_CHANGED');
+    }
     const complete=Object.fromEntries(previous.map(p=>[p.part,p.content_markdown]));
     const canonicalParts=restoreOwnedImageParts(complete,prepared);
     checkContentAssetParts(canonicalParts);
@@ -535,7 +548,6 @@ export class ContentAssetService {
     else if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleMetadataRefresh(tx,scope,id);
     return this.contentAssetDto(tx,scope,id);
    });
-  });
  }
  async putContentAssetPart(scope:Scope,id:string,part:string,markdown:string,ifMatch:string,key:string){checkPart(part);return this.updateContentAsset(scope,id,{parts:{[part]:markdown}},ifMatch,key);}
  async moveContentAssets(scope: Scope, folderId: string | null, contentAssets: Array<{contentAssetId:string;etag:string}>, key: string) {

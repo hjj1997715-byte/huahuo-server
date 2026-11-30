@@ -51,18 +51,20 @@ const tag=Type.Object({tagId:Id,displayName:Type.String(),normalizedName:Type.St
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Object({suggestionId:Id,contentAssetRevisionId:Id,labels:Type.Array(Type.String()),provider:Type.String(),status:Type.String(),createdAt:Type.String()},Strict)),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Union([Type.Null(),Type.Object({taskId:Id,status:Type.String(),outcome:Type.Union([Type.String(),Type.Null()]),provider:Type.Union([Type.String(),Type.Null()]),errorCode:Type.Union([Type.String(),Type.Null()])},Strict)])},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService){const guard=auth;
  registerRecorderSyncRoutes(app,contentAssets);
- app.post<{Body:{url:string}}>('/api/v1/link-extractions',{
-  preHandler:guard,schema:{body:Type.Object({url:Type.String({minLength:1,maxLength:4096})},Strict),querystring:empty,
+ app.post<{Body:{url:string;thoughts?:string}}>('/api/v1/link-extractions',{
+  preHandler:guard,schema:{body:Type.Object({url:Type.String({minLength:1,maxLength:4096}),thoughts:Type.Optional(Type.String({maxLength:1000,description:'AI 提取要求；留空自动生成智能纲要。'}))},Strict),querystring:empty,
    response:{202:Envelope(Type.Object({taskId:Id},Strict)),...errors}},
  },async(req,reply)=>{
-  const receipt=await submitLink(contentAssets,scope(req),idempotencyKey(req,'required')!,req.body.url);
+  const receipt=await submitLink(contentAssets,scope(req),idempotencyKey(req,'required')!,req.body.url,req.body.thoughts);
   return reply.code(202).send(success(receipt,req.id));
  });
  app.get<{Params:{taskId:string}}>('/api/v1/link-extractions/:taskId',{
   preHandler:guard,schema:{params:Type.Object({taskId:Id},Strict),querystring:empty,
    response:{200:Envelope(Type.Object({
     taskId:Id,state:Type.String(),
-    result:Type.Optional(Type.Object({title:Type.String(),platform:Type.String(),contentType:Type.String(),markdown:Type.String(),contentAssetId:Id},Strict)),
+    result:Type.Optional(Type.Object({title:Type.String(),platform:Type.String(),contentType:Type.String(),markdown:Type.String(),contentAssetId:Id,
+      outline:Type.Optional(Type.Object({taskId:Id,state:Type.String(),markdown:Type.Optional(Type.String()),
+       error:Type.Optional(Type.Object({code:Type.String(),retryable:Type.Boolean()},Strict))},Strict))},Strict)),
     error:Type.Optional(Type.Object({code:Type.String(),userMessage:Type.String(),retryable:Type.Boolean()},Strict)),
    },Strict)),...errors}},
  },async req=>success(await readLinkTask(contentAssets.pool,storage,scope(req),req.params.taskId),req.id));

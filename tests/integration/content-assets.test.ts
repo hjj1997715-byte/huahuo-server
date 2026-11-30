@@ -1,3 +1,4 @@
+import { RecordingOutlineJobs, OutlineError } from '../../src/modules/funasr/recording-outline.js';
 import { LinkExtractionJobs } from '../../src/modules/content-assets/link-import.js';
 import {LinkError,LinkExtractor} from '../../src/lib/link-extraction/index.js';
 import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
@@ -77,6 +78,65 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
   await contentAssets.deleteContentAsset(f.scope,result.contentAssetId,edited.etag,randomUUID());
   expect((await get(taskId)).statusCode).toBe(404);
  } finally {await api.close();}
+});
+it.each(['default','custom','retry','edit','legacy'])('generates the link outline independently: %s',async mode=>{
+ const f=await fixture();
+ const assets=new ContentAssetService(worker,'',{...cfg,tagExtractorProvider:'disabled'});
+ const url='https://mp.weixin.qq.com/s/abc', raw='第一句。第二句。第三句。';
+ const resolve=vi.fn(async()=>({title:'文章',nodes:[{kind:'markdown' as const,value:raw}]}));
+ const extract=new LinkExtractionJobs(assets,new LinkExtractor({resolve}));
+ const api=await buildApiServer({config:cfg});
+ const headers=fixtureScopeHeaders(f.bearer), key=randomUUID(), instruction='请提取开头两句';
+ const path='/api/v1/link-extractions';
+ const post=(thoughts?:string)=>api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':key},payload:{url,thoughts}});
+ const get=async(id:string)=>(await api.inject({url:path+'/'+id,headers})).json().data;
+ const generate=vi.fn(async()=> '第一句。第二句。');
+ const executor=new RecordingOutlineJobs(worker,{generate},assets);
+ const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,executor,extract);
+ const claim=async(id:string)=>(await runner.claim(id,randomUUID()))!;
+ try {
+  const custom=mode==='custom'||mode==='retry';
+  const receipt=await post(custom?' '+instruction+' ':'  ');
+  expect(receipt.statusCode,receipt.body).toBe(202);
+  const {taskId}=receipt.json().data;
+  expect((await post(custom?instruction:undefined)).json().data.taskId).toBe(taskId);
+  expect((await post('其他要求')).statusCode).toBe(409);
+  expect((await post('测'.repeat(1001))).statusCode).toBe(400);
+  if(mode==='legacy') await root.query('UPDATE task_inputs SET body=$2 WHERE id=(SELECT input_id FROM tasks WHERE id=$1)',[taskId,f.scope.sessionId+'\n'+url]);
+  await runner.execute(await claim(taskId));
+  const {result}=await get(taskId);
+  expect(result.outline.state).toBe('queued');
+  expect(result.markdown).toBe(raw);
+  const outlineId=result.outline.taskId;
+  const attempt=await claim(outlineId);
+  if(mode==='retry'){
+   generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_OUTCOME_UNKNOWN',true));
+   await expect(runner.execute(attempt)).rejects.toMatchObject({code:'LINK_OUTLINE_OUTCOME_UNKNOWN'});
+   // Exhaust the automatic budget to exercise the same manual-retry route used by the client.
+   await root.query('UPDATE tasks SET max_attempts=attempt_no WHERE id=$1',[outlineId]);
+   await runner.fail(attempt,'LINK_OUTLINE_OUTCOME_UNKNOWN',true);
+   expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'failed',error:{retryable:true}}});
+   const retry=await api.inject({method:'POST',url:'/api/v1/tasks/'+outlineId+'/retry',headers:{...headers,'x-idempotency-key':randomUUID()},payload:{stage:'runtime'}});
+   expect(retry.statusCode,retry.body).toBe(200);
+   await runner.execute(await claim(outlineId));
+  }else if(mode==='edit'){
+   generate.mockImplementationOnce(async()=>{
+    const asset=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
+    await contentAssets.putContentAssetPart(f.scope,result.contentAssetId,'outline','用户已编辑',asset.etag,randomUUID());
+    return '旧的自动纲要';
+   });
+   await expect(runner.execute(attempt)).rejects.toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
+   await runner.fail(attempt,'AI_TEMPLATE_SOURCE_CHANGED',false);
+   expect((await contentAssets.getContentAsset(f.scope,result.contentAssetId)).parts.outline!.contentMarkdown).toBe('用户已编辑');
+   return;
+  }else await runner.execute(attempt);
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(generate).toHaveBeenCalledWith(outlineId,{text:raw,prompt:custom?expect.stringContaining(instruction):expect.stringContaining('按该类材料最合适的结构')},expect.any(AbortSignal));
+  expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'succeeded',markdown:'第一句。第二句。'}});
+  const saved=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
+  expect(saved.parts.outline!.contentMarkdown).toBe('第一句。第二句。');
+  expect((await root.query('SELECT source_revision FROM ai_template_runs WHERE id=$1',[outlineId])).rows[0].source_revision).toBe(saved.parts.raw!.partRevisionId);
+ }finally{await api.close();}
 });
 it('skips disabled automatic tags while preserving ContentAsset saves, content events, indexing and explicit request outcomes',async()=>{
  const u=await fixture(),settings:typeof cfg={...cfg,tagExtractorProvider:'disabled',kb:{...cfg.kb,contentAssetEnabled:true},rag:{...cfg.rag,providerMode:'mock'}};

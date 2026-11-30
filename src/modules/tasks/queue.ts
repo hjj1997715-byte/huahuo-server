@@ -44,9 +44,10 @@ export class TaskWorkers {
   private readonly logger?: FastifyBaseLogger,
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> },
  ){
-  const linkJobs = new LinkExtractionJobs(new ContentAssetService(pool,'',config),
+  const assets = new ContentAssetService(pool,'',config);
+  const linkJobs = new LinkExtractionJobs(assets,
     new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}));
-  const outline = new RecordingOutlineJobs(pool,config.recordingOutline ? new ServiceRecordingOutlineProvider(config.recordingOutline) : undefined);
+  const outline = new RecordingOutlineJobs(pool,config.recordingOutline ? new ServiceRecordingOutlineProvider(config.recordingOutline) : undefined,assets);
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
   this.connection.on('error',()=>undefined);this.contentAssetIndex=new ContentAssetIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);

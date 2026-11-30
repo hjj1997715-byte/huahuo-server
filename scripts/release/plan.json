@@ -23,6 +23,16 @@
   "configuration": {
     "mode": "candidate",
     "changes": [
+      { "key": "STORAGE_DRIVER", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": true },
+      { "key": "STORAGE_ALIYUN_OSS_ENDPOINT", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": true },
+      { "key": "STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": false },
+      { "key": "STORAGE_ALIYUN_OSS_REGION", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": true },
+      { "key": "STORAGE_ALIYUN_OSS_BUCKET", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": false },
+      { "key": "STORAGE_ALIYUN_OSS_KEY_PREFIX", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": true },
+      { "key": "STORAGE_ALIYUN_OSS_SECURE", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": true },
+      { "key": "STORAGE_ALIYUN_OSS_TIMEOUT_MS", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": true },
+      { "key": "ALIYUN_RAM_ACCESS_KEY_ID", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": false },
+      { "key": "ALIYUN_RAM_ACCESS_KEY_SECRET", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": false },
       { "key": "JUSTONE_API_TOKEN", "operation": "change", "roles": ["worker"], "required": false, "hasDefault": false },
       { "key": "HUAHUO_SHARE_HOST", "operation": "change", "roles": ["api-server", "worker"], "required": false, "hasDefault": false },
       { "key": "RECORDER_VERIFIER_URL", "operation": "add", "roles": ["api-server"], "required": false, "hasDefault": false },

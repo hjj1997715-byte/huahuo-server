@@ -4,7 +4,8 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import type { AdminRouteGuard } from '../admin/routes.js';
 import { Envelope, Id, Strict } from '../identity/schemas.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
-import { AdminBanner, BannerEdit, BannerItem, type BannerInput } from './model.js';
+import { AdminBanner, BannerItem, BannerSaveBody, type BannerSaveInput } from './model.js';
+import { maxEncodedImageLength } from './image-limits.js';
 import type { HomeBanners } from './service.js';
 
 export function registerHomeBannerRoutes(app: FastifyInstance, banners: HomeBanners) {
@@ -29,10 +30,12 @@ export function registerHomeBannerAdminRoutes(app: FastifyInstance, banners: Hom
   }, async req => success(await banners.listAdmin(guard.scope(req)), req.id));
 
   app.put(path + '/:id', {
-    preHandler: [guard.auth, guard.csrf],
+    onRequest: [guard.auth, guard.csrf],
+    bodyLimit: maxEncodedImageLength + 32 * 1024,
     schema: {
-      params: Type.Object({ id: Id }, Strict), body: BannerEdit,
-      response: { 200: Envelope(AdminBanner), 400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 409: ErrorSchema },
+      params: Type.Object({ id: Id }, Strict), body: BannerSaveBody,
+      response: { 200: Envelope(AdminBanner), 400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 409: ErrorSchema,
+        413: ErrorSchema, 502: ErrorSchema, 503: ErrorSchema },
     },
-  }, async req => success(await banners.save(guard.scope(req), (req.params as { id: string }).id, req.body as BannerInput, req.id), req.id));
+  }, async req => success(await banners.save(guard.scope(req), (req.params as { id: string }).id, req.body as BannerSaveInput, req.id), req.id));
 }

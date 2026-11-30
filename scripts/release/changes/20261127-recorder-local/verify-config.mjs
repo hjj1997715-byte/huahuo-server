@@ -1,4 +1,12 @@
 const { SERVICE_ROLE: role, FUNASR_COMPUTE_PROVIDER: provider } = process.env;
+if (role === 'admin' && process.env.STORAGE_DRIVER === 'aliyun-oss') {
+  const required = ['STORAGE_ALIYUN_OSS_ENDPOINT', 'STORAGE_ALIYUN_OSS_BUCKET', 'ALIYUN_RAM_ACCESS_KEY_ID', 'ALIYUN_RAM_ACCESS_KEY_SECRET'];
+  if (required.some(key => !process.env[key]?.trim())) throw new Error('BANNER_OSS_CONFIGURATION_REQUIRED');
+  const endpoint = URL.parse(process.env.STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT || process.env.STORAGE_ALIYUN_OSS_ENDPOINT);
+  if (endpoint?.protocol !== 'https:' || endpoint.hostname.includes('-internal.') || endpoint.username || endpoint.password) {
+    throw new Error('BANNER_OSS_PUBLIC_ENDPOINT_INVALID');
+  }
+}
 const apiOnly = ['FUNASR_CALLBACK_SECRET', 'FUNASR_TASK_CREDITS'];
 const workerOnly = ['FUNASR_API_TOKEN', 'FUNASR_COMPUTE_CALLBACK_ORIGIN', 'FUNASR_COMPUTE_KUBE_TOKEN_FILE',
   'FUNASR_COMPUTE_KUBE_CLIENT_CERTIFICATE_FILE', 'FUNASR_COMPUTE_KUBE_CLIENT_KEY_FILE'];

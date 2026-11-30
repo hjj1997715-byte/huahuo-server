@@ -2,36 +2,49 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { assertAdminSession, type AdminScope } from '../admin/service.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
-import { validateBanner, type BannerInput, type BannerRow } from './model.js';
+import { AliyunOssStorageAdapter, type AliyunOssConfig } from '../../integrations/object-storage/aliyun-oss.js';
+import { BannerImages } from './images.js';
+import { validateBanner, type BannerRow, type BannerSaveInput } from './model.js';
 
 const adminFields = 'id, img_url, title, type, url, sort_order AS "sortOrder", enabled, revision';
 
 export class HomeBanners {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly images?: BannerImages;
+  constructor(private readonly pool: pg.Pool, oss?: AliyunOssConfig) {
+    if (oss) this.images = new BannerImages(new AliyunOssStorageAdapter({ ...oss, timeoutMs: Math.min(oss.timeoutMs, 10000) }));
+  }
 
-  listPublished(scope: Scope) {
-    return transaction(this.pool, async tx => {
+  async listPublished(scope: Scope) {
+    const rows = await transaction(this.pool, async tx => {
       await assertScope(tx, scope);
-      const { rows: items } = await tx.query<Pick<BannerRow, 'img_url' | 'title' | 'type' | 'url'>>(
-        'SELECT img_url, title, type, url FROM home_banners WHERE enabled ORDER BY sort_order, id',
+      const { rows } = await tx.query<Pick<BannerRow, 'id' | 'img_url' | 'title' | 'type' | 'url'>>(
+        'SELECT id, img_url, title, type, url FROM home_banners WHERE enabled ORDER BY sort_order, id',
       );
-      return { items };
+      return rows;
     });
+    return { items: await Promise.all(rows.map(async ({ id, ...item }) => ({
+      ...item, img_url: await this.images?.previewUrl(id, item.img_url) ?? item.img_url,
+    }))) };
   }
 
-  listAdmin(scope: AdminScope) {
-    return transaction(this.pool, async tx => {
+  async listAdmin(scope: AdminScope) {
+    const rows = await transaction(this.pool, async tx => {
       await assertAdminSession(tx, scope);
-      const { rows: items } = await tx.query<BannerRow>(`SELECT ${adminFields} FROM home_banners ORDER BY sort_order, id`);
-      return { items };
+      return (await tx.query<BannerRow>(`SELECT ${adminFields} FROM home_banners ORDER BY sort_order, id`)).rows;
     });
+    return { items: await Promise.all(rows.map(async item => ({
+      ...item, previewUrl: await this.images?.previewUrl(item.id, item.img_url),
+    }))) };
   }
 
-  save(scope: AdminScope, id: string, input: BannerInput, traceId: string) {
+  save(scope: AdminScope, id: string, input: BannerSaveInput, traceId: string) {
     return transaction(this.pool, async tx => {
       await assertAdminSession(tx, scope);
-      validateBanner(input);
-      const values = [id, input.img_url, input.title.trim(), input.type, input.url, input.sortOrder, input.enabled];
+      const upload = 'imageBase64' in input ? this.images?.prepare(id, input.imageBase64) : undefined;
+      const imageUrl = 'img_url' in input ? input.img_url : upload?.url;
+      if (imageUrl === undefined) throw new DomainError(503, 'HOME_BANNER_OSS_UNAVAILABLE');
+      validateBanner({ ...input, img_url: imageUrl });
+      const values = [id, imageUrl, input.title.trim(), input.type, input.url, input.sortOrder, input.enabled];
       const creating = input.revision === 0;
       const { rows: [item] } = creating
         ? await tx.query<BannerRow>(`INSERT INTO home_banners (id, img_url, title, type, url, sort_order, enabled)
@@ -45,6 +58,8 @@ export class HomeBanners {
         [randomUUID(), scope.adminId, creating ? 'home_banner.create' : 'home_banner.update', id,
           JSON.stringify({ revision: item.revision, enabled: item.enabled, sortOrder: item.sortOrder }), traceId],
       );
+      // Publish the row only after OSS accepts the bytes. A stale revision never uploads.
+      await upload?.upload();
       return item;
     });
   }

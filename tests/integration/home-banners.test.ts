@@ -1,5 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import OSS from 'ali-oss';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
@@ -7,6 +9,7 @@ import { hashPassword } from '../../src/modules/identity/crypto.js';
 import type { BannerInput } from '../../src/modules/home-banners/model.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
+import { mockOssUploadConfig } from '../support/oss-upload.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 
 const migrationUrl = process.env.TEST_DATABASE_MIGRATION_URL;
@@ -17,6 +20,7 @@ const migrator = loadTestConfig('migrate', { ...process.env, DATABASE_URL: migra
 const root = poolFor(migrator);
 const adminId = randomUUID(), userId = randomUUID();
 const first = randomUUID(), second = randomUUID();
+const uploadedId = randomUUID();
 const origin = 'http://admin.test';
 const listPath = '/api/v1/home/banners', adminPath = '/admin/api/v1/home-banners';
 const card = { title: '写一段独白', img_url: 'https://cdn.example.com/dubai.jpg',
@@ -29,8 +33,8 @@ beforeAll(async () => {
   await migrate(migrator);
   const env = { ...process.env, ...testJwtEnv, LOG_LEVEL: 'silent', APP_TOKEN_SECRET: 'app-test-'.repeat(8),
     ADMIN_SESSION_SECRET: 'admin-test-'.repeat(8), APP_PUBLIC_BASE_URL: 'http://api.test', ADMIN_PUBLIC_BASE_URL: origin };
-  api = await buildApiServer({ config: loadTestConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL }) });
-  admin = await buildAdminServer({ config: loadTestConfig('admin', { ...env, DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL }) });
+  api = await buildApiServer({ config: mockOssUploadConfig(loadTestConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL })) });
+  admin = await buildAdminServer({ config: mockOssUploadConfig(loadTestConfig('admin', { ...env, DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL })) });
   headers = fixtureScopeHeaders(await insertFixtureSession(root, await insertFixtureUser(root, userId)));
   const username = 'banner-' + adminId, password = 'isolated-banner-operator';
   await root.query("INSERT INTO admin_users(id,username,password_hash,role) VALUES($1,$2,$3,'operator')",
@@ -43,7 +47,7 @@ beforeAll(async () => {
 afterAll(async () => {
   try {
     await Promise.all([api?.close(), admin?.close()]);
-    await root.query('DELETE FROM home_banners WHERE id = ANY($1::uuid[])', [[first, second]]);
+    await root.query('DELETE FROM home_banners WHERE id = ANY($1::uuid[])', [[first, second, uploadedId]]);
     await root.query('DELETE FROM admin_sessions WHERE admin_id=$1', [adminId]);
     await root.query('DELETE FROM admin_audit_events WHERE admin_id=$1', [adminId]);
     await root.query('DELETE FROM admin_users WHERE id=$1', [adminId]);
@@ -94,4 +98,47 @@ it('requires trusted App identity, a valid admin session and CSRF, and rejects i
     { url: 'huahuoai://dubai?x=1&x=2' }, { url: 'huahuoai://dubai?x=%' }, { type: 'h5' as const, url: 'https://' }]) {
     expect((await save(randomUUID(), { ...input, ...patch })).statusCode).toBe(400);
   }
+});
+
+it('stores selected image bytes with OSS and signs published URLs; failed and stale edits preserve the previous image', async () => {
+  const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const bytes = Buffer.from(imageBase64, 'base64');
+  const key = `uploads/home-banners/${uploadedId}/${createHash('sha256').update(bytes).digest('hex')}.png`;
+  const put = vi.spyOn(OSS.prototype, 'put').mockImplementation(async (...args: unknown[]) => {
+    expect(args[0]).toBe(key);
+    expect(args[2]).toEqual({ mime: 'image/png' });
+    expect(await readFile(args[1] as string)).toEqual(bytes);
+    return { etag: 'fixture' };
+  });
+  const input = { title: '选取本地照片', type: 'h5', url: h5.url, sortOrder: 1, revision: 0, enabled: true, imageBase64 };
+  const submit = (patch: Record<string, unknown> = {}, guard = auth) => admin.inject({
+    method: 'PUT', url: adminPath + '/' + uploadedId, headers: guard, payload: { ...input, ...patch },
+  });
+  try {
+    expect((await submit({}, { ...auth, 'x-csrf-token': 'invalid' })).statusCode).toBe(403);
+    expect((await submit({ imageBase64: Buffer.from('<svg/>').toString('base64') })).statusCode).toBe(400);
+    expect((await submit({ img_url: card.img_url })).statusCode).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    const created = await submit();
+    expect(created.statusCode, created.body).toBe(200);
+    const unsigned = 'https://fixture-assets.oss-cn-beijing.aliyuncs.com/' + key;
+    expect(created.json().data.img_url).toBe(unsigned);
+    expect((await root.query('SELECT img_url FROM home_banners WHERE id=$1', [uploadedId])).rows[0]?.img_url).toBe(unsigned);
+    expect((await submit()).statusCode).toBe(409);
+    expect(put).toHaveBeenCalledTimes(1);
+    const item = (await published()).find((row: { title: string }) => row.title === input.title);
+    expect(item).toEqual({ title: input.title, url: h5.url, type: 'h5', img_url: expect.any(String) });
+    const signed = new URL(item.img_url);
+    expect(signed.origin + signed.pathname).toBe(unsigned);
+    expect(signed.searchParams.get('x-oss-expires')).toBe('3600');
+    expect(signed.searchParams.get('x-oss-signature')).toBeTruthy();
+    const list = (await admin.inject({ url: adminPath, headers: auth })).json().data.items;
+    expect(list.find((row: { id: string }) => row.id === uploadedId)).toMatchObject({
+      img_url: unsigned, previewUrl: expect.stringContaining('x-oss-signature='),
+    });
+    put.mockRejectedValueOnce(new Error('network-error'));
+    expect((await submit({ revision: 1, enabled: false })).json().error.code).toBe('HOME_BANNER_IMAGE_UPLOAD_FAILED');
+    expect((await root.query('SELECT revision, enabled, img_url FROM home_banners WHERE id=$1', [uploadedId])).rows[0])
+      .toEqual({ revision: 1, enabled: true, img_url: unsigned });
+  } finally { put.mockRestore(); }
 });

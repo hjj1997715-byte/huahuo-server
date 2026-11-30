@@ -96,7 +96,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets), secret: funAsr.callbackSecret } } : {})});
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool), new AiTemplateAgentClient(options.config.agentBaseUrl));
- registerHomeBannerRoutes(app, new HomeBanners(pool));
+ registerHomeBannerRoutes(app, new HomeBanners(pool, options.config.storageAliyunOss));
  registerContentAssetRoutes(app,assets,storageService);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims),storageService.storage,ragQuery);

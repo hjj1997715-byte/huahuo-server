@@ -23,6 +23,8 @@
 
 `img_url` 为 HTTPS 图片地址，`title` 为卡片标题。`type=scheme` 时，App 将 `url` 交给已注册的内部路由。`type=h5` 时，App 打开 `url` 指向的 HTTPS 网页。客户端可跳过暂未支持的类型。身份缺失或会话失效返回 401。 [路由](../src/modules/home-banners/routes.ts) · [App 源码参照](app-reference.md#首页轮播图2026-11-30)
 
+运营从本地上传的图片使用私有 OSS 对象。每次取列表时，`img_url` 提供有效期一小时的 HTTPS 签名链接。客户端使用完整 URL 加载图片，过期后重新获取列表。手工配置的 HTTPS 地址原样返回。
+
 ## v0.2.0 录音卡（2026-11-27）
 
 新增 8 条录音卡和处理接口。上传凭证支持关联录音卡，资产列表可按绑定筛选，详情可在转写失败时播放原音。 [接口与验收记录](acceptance/recorder-v020.md)

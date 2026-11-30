@@ -1,6 +1,7 @@
 import { Type, type Static } from '@sinclair/typebox';
 import { Id, Strict, Text } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
+import { maxEncodedImageLength } from './image-limits.js';
 
 const fields = {
   img_url: Type.String({ minLength: 1, maxLength: 4096, description: '轮播图片的 HTTPS 地址。' }),
@@ -13,7 +14,14 @@ const editable = {
 };
 export const BannerItem = Type.Object(fields, Strict);
 export const BannerEdit = Type.Object({ ...editable, revision: Type.Integer({ minimum: 0, maximum: 2147483647 }) }, Strict);
-export const AdminBanner = Type.Object({ ...editable, id: Id, revision: Type.Integer({ minimum: 1 }) }, Strict);
+const ImageEdit = Type.Composite([
+  Type.Omit(BannerEdit, ['img_url']),
+  Type.Object({ imageBase64: Type.String({ minLength: 1, maxLength: maxEncodedImageLength }) }),
+], Strict);
+export const BannerSaveBody = Type.Union([BannerEdit, ImageEdit]);
+export type BannerSaveInput = Static<typeof BannerSaveBody>;
+export const AdminBanner = Type.Object({ ...editable, id: Id, revision: Type.Integer({ minimum: 1 }),
+  previewUrl: Type.Optional(Type.String()) }, Strict);
 export type BannerInput = Static<typeof BannerEdit>;
 export type BannerRow = Static<typeof AdminBanner>;
 

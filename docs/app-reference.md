@@ -1,3 +1,7 @@
+## 首页轮播图（2026-11-30）
+
+只读核对同级 App 提交 `3f7b663`。首页的 `lib/features/home/presentation/cd_home_page.dart` 已调用独白路由。`lib/navigation/cd_app_scheme_router.dart` 注册 `dubai`，`lib/core/routing/cd_scheme_router.dart` 解析单值查询参数并传给目标页。独白页目前接收参数，尚未用 `title`、`subtitle` 绘制文案。首页轮播组件、列表拉取和 H5 点击交互由客户端接入。 [客户端接口](contract-compatibility.md#首页轮播图2026-11-30)
+
 ## v0.2.0 录音卡（2026-11-27）
 
 本轮只读核对 App 提交 `3f7b663`。`lib/features/home/data/cd_content_asset_repository.dart` 以 `recording` 创建普通录音，`pigeons/cd_recording/cd_external_recording_api.dart` 定义本地音频拼接。录音卡云端入库另用专属接口。 [接口与验收记录](acceptance/recorder-v020.md)

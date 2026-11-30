@@ -4,6 +4,7 @@ import type { AdminIdentity } from './session';
 import { UserManagement } from './users';
 import {ConfigurationPage} from './configuration';
 import { AiTemplatesPage } from './ai-templates';
+import { HomeBannersPage } from './home-banners';
 
 const sidebarPreferenceKey = 'huahuo.admin.sidebar.collapsed';
 
@@ -31,11 +32,11 @@ export function Brand({ compact = false }: { compact?: boolean }) {
   );
 }
 
-const pageLabels = { users: '用户管理', configuration: '运行配置', 'ai-templates': 'AI 模板配置' } as const;
+const pageLabels = { users: '用户管理', configuration: '运行配置', 'ai-templates': 'AI 模板配置', 'home-banners': '首页轮播图' } as const;
 type AdminPage = keyof typeof pageLabels;
 const currentPage = (): AdminPage => {
   const hash = window.location.hash.slice(1);
-  if (hash === 'configuration' || hash === 'ai-templates') return hash;
+  if (hash === 'configuration' || hash === 'ai-templates' || hash === 'home-banners') return hash;
   return 'users';
 };
 
@@ -61,6 +62,12 @@ function WorkspaceNavigation({ collapsed, page }: { collapsed: boolean; page: Ad
             <rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/>
           </svg>
           <span className={collapsed ? 'sr-only' : undefined}>AI 模板配置</span>
+        </a>
+        <a href="#home-banners" aria-current={page === 'home-banners' ? 'page' : undefined} title="首页轮播图" className={navigationStyle(page === 'home-banners')}>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" className="size-5 shrink-0">
+            <rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8" cy="10" r="1.5"/><path d="m5 17 4-4 3 3 4-6 5 6"/>
+          </svg>
+          <span className={collapsed ? 'sr-only' : undefined}>首页轮播图</span>
         </a>
       </nav>
     </aside>
@@ -141,6 +148,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
           {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} />}
           {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
           {page === 'ai-templates' && <AiTemplatesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+          {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         </main>
       </div>
     </div>

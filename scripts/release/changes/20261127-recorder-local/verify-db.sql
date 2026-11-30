@@ -1,5 +1,6 @@
 WITH expected_indexes(table_name, index_name) AS (
-  VALUES ('content_jobs', 'content_jobs_content_asset_idx'),
+  VALUES ('home_banners', 'home_banners_published_order'),
+         ('content_jobs', 'content_jobs_content_asset_idx'),
          ('content_jobs', 'content_jobs_outline_task'),
          ('recorder_bindings', 'recorder_bindings_active_device'),
          ('recorder_bindings', 'recorder_bindings_active_user'),
@@ -53,7 +54,7 @@ SELECT 'asr_tasks_account_scoped' AS check_name, EXISTS (
     AND pg_get_constraintdef(oid) LIKE '%''content-asset.recording-outline''::text%'
 ) AS ok
 UNION ALL
-SELECT 'recorder_and_asr_lookup_indexes_ready', NOT EXISTS (
+SELECT 'candidate_lookup_indexes_ready', NOT EXISTS (
   SELECT 1 FROM expected_indexes e
   WHERE NOT EXISTS (
     SELECT 1 FROM pg_index i
@@ -72,6 +73,15 @@ SELECT 'asr_runtime_table_permissions', NOT EXISTS (
 UNION ALL
 SELECT 'asr_worker_can_enqueue_asset_tags',
   has_table_privilege('huahuo_worker', 'public.task_inputs', 'INSERT')
+UNION ALL
+SELECT 'home_banners_role_permissions',
+  has_table_privilege('huahuo_api', 'public.home_banners', 'SELECT') AND
+  NOT has_table_privilege('huahuo_api', 'public.home_banners', 'INSERT, UPDATE, DELETE, TRUNCATE') AND
+  NOT EXISTS (SELECT FROM (VALUES ('SELECT'), ('INSERT'), ('UPDATE')) p(priv)
+    WHERE NOT has_table_privilege('huahuo_admin', 'public.home_banners', p.priv)) AND
+  NOT has_table_privilege('huahuo_admin', 'public.home_banners', 'DELETE, TRUNCATE') AND
+  NOT EXISTS (SELECT FROM (VALUES ('huahuo_worker'), ('huahuo_scheduler')) r(role_name)
+    WHERE has_table_privilege(r.role_name, 'public.home_banners', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE'))
 UNION ALL
 SELECT 'outline_worker_can_read_templates_and_store_results',
   has_table_privilege('huahuo_worker', 'public.ai_template_published', 'SELECT') AND

@@ -1,5 +1,28 @@
 # Server 契约与阶段记录
 
+## 首页轮播图（2026-11-30）
+
+登录后请求 `GET /api/v1/home/banners`，无请求参数。沿用宿主入口鉴权与标准 JSON 响应，成功返回 HTTP 200。客户端按 `data.items` 的顺序展示，空数组时隐藏轮播位。每项含四个必填字段。
+
+```json
+{
+  "success": true,
+  "data": {
+    "items": [
+      {
+        "img_url": "https://cdn.example.com/home/dubai.jpg",
+        "title": "写一段独白",
+        "url": "huahuoai://dubai?title=123&subtitle=456",
+        "type": "scheme"
+      }
+    ]
+  },
+  "traceId": "4a243964-595b-4d16-a373-0424d4bed6c4"
+}
+```
+
+`img_url` 为 HTTPS 图片地址，`title` 为卡片标题。`type=scheme` 时，App 将 `url` 交给已注册的内部路由。`type=h5` 时，App 打开 `url` 指向的 HTTPS 网页。客户端可跳过暂未支持的类型。身份缺失或会话失效返回 401。 [路由](../src/modules/home-banners/routes.ts) · [App 源码参照](app-reference.md#首页轮播图2026-11-30)
+
 ## v0.2.0 录音卡（2026-11-27）
 
 新增 8 条录音卡和处理接口。上传凭证支持关联录音卡，资产列表可按绑定筛选，详情可在转写失败时播放原音。 [接口与验收记录](acceptance/recorder-v020.md)

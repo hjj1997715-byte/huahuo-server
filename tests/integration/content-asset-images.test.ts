@@ -289,7 +289,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       expect(ready.statusCode, ready.body).toBe(200);
       const detail = ready.json().data;
       expect(detail).toMatchObject({
-        contentStatus: 'ready', parts: { raw: { contentMarkdown: transcript } }, resourceRefs: [attachment],
+        contentStatus: 'ready', parts: expect.arrayContaining([expect.objectContaining({ part: 'raw', contentMarkdown: transcript })]), resourceRefs: [attachment],
         content: { text: transcript, format: 'markdown', resources: [
           { resourceId, mimeType, usage: 'original', url: expect.any(String), expiresAt: expect.any(String) },
         ] },
@@ -332,7 +332,9 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       const response = await api.inject({ method: 'GET', url: path, headers });
       expect(response.statusCode, response.body).toBe(200);
       const detail = response.json().data;
-      const view = detail.parts.raw.contentMarkdown as string, originalUrl = inputImages(view)[0]!.url;
+      const raw = detail.parts.find((item: { part: string }) => item.part === 'raw');
+      const view = raw.contentMarkdown as string, originalUrl = inputImages(view)[0]!.url;
+      expect(raw.contentSha256).toBe(sha(view));
       expect(detail.content).toEqual({ text: view, format: 'markdown', resources: [] });
       const expiredUrl = new URL(originalUrl);
       expect(expiredUrl.hostname).toBe('fixture-assets.oss-cn-beijing.aliyuncs.com');

@@ -10,7 +10,7 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import { Envelope, Id, Text, Strict } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
 import { idempotencyKey } from '../identity/routes.js';
-import { ASSET_TAG_PAGE_SIZE, ContentAssetService } from './service.js';
+import { ASSET_TAG_PAGE_SIZE, ContentAssetService, contentAssetPartTitles } from './service.js';
 import type { StorageService } from '../storage/service.js';
 import { contentAssetImageViews, contentAssetPartImageView } from './content-asset-image-view.js';
 import { ContentAssetDisplayContentSchema, contentAssetDisplayContent } from './content-asset-detail-view.js';
@@ -44,6 +44,13 @@ const createContentAssetBody = Type.Object({
  })),
 }, Strict);
 const contentAssetDetail=Type.Object({
+ parts: Type.Array(Type.Object({
+  part: Type.String({ description: '部分的稳定标识，在同一资产内唯一。' }),
+  title: Type.String({ description: '部分的展示名称。' }),
+  partRevisionId: Type.String({ description: '部分修订标识，缺少存储记录时以 absent- 开头。' }),
+  contentMarkdown: Type.String(),
+  contentSha256: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+ }, { additionalProperties: true }), { description: '按展示顺序返回。按 part 查找，各项可扩展。' }),
  processing:Type.Optional(RecordingProcessingSchema),assetKind:AssetKindSchema,contentStatus:ContentStatusSchema,content:Type.Union([ContentAssetDisplayContentSchema,Type.Null()]),
 },{additionalProperties:true});
 const contentAssetListItem=Type.Object({originalResourceId:Type.Optional(Id),processing:Type.Optional(RecordingProcessingSchema),contentAssetId:Id,folderId:Type.Union([Id,Type.Null()]),title:Type.String(),state:Type.Literal('active'),contentAssetRevisionId:Id,etag:Type.String(),contentCursor:Type.String(),assetKind:AssetKindSchema,contentStatus:ContentStatusSchema,sourceKind:Type.String(),sourceRef:Type.Union([Type.Object({kind:Type.String(),id:Type.String()},Strict),Type.Null()]),createdAt:Type.String({format:'date-time'}),updatedAt:Type.String({format:'date-time'}),preview:Type.String({maxLength:CONTENT_ASSET_PREVIEW_LENGTH})},Strict);
@@ -93,7 +100,8 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   const owner=scope(req);
   const {audioTranscript,...asset}=await contentAssets.getContentAsset(owner,req.params.contentAssetId,req.query.revisionId);
   const view=await contentAssetView(req,asset);
-  return success({...view,content:await contentAssetDisplayContent(storage,owner,view,audioTranscript)},req.id);
+  const parts = Object.entries(contentAssetPartTitles).map(([part, title]) => ({ part, title, ...view.parts[part]! }));
+  return success({...view,parts,content:await contentAssetDisplayContent(storage,owner,view,audioTranscript)},req.id);
  });
  app.patch('/api/v1/content-assets/:contentAssetId',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{params:contentAssetParams,body:Type.Object({title:Type.Optional(Text(240)),folderId:Type.Optional(Type.Union([Id,Type.Null()])),parts:Type.Optional(Type.Record(Type.String(),Type.String({maxLength:EDITABLE_MARKDOWN_MAX_CHARS}))),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64),anchor:Type.Optional(Type.String()),alt:Type.Optional(Type.String())},{additionalProperties:false})) )},Strict),querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{const p=req.params as {contentAssetId:string};return success(await contentAssetView(req,await contentAssets.updateContentAsset(scope(req),p.contentAssetId,req.body as Record<string, unknown>,String(req.headers['if-match']??''),idempotencyKey(req,'required')!)),req.id);});
  app.delete('/api/v1/content-assets/:contentAssetId',{preHandler:guard,schema:{params:contentAssetParams,body:Type.Object({},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {contentAssetId:string};return success(await contentAssets.deleteContentAsset(scope(req),p.contentAssetId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!),req.id);});

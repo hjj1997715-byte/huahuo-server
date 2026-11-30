@@ -146,7 +146,7 @@ export function registerAiTemplateRoutes(app: FastifyInstance, runs: AiTemplateR
     schema: {
       summary: '使用 AI 模板生成文本',
       description: '从已发布模板列表选择 kind=template 的条目，传入该条目的 itemKey。'
-        + '生成资产纲要时，input.sourceRevision 取资产的 parts.raw.partRevisionId，成功结果在 data.result.outlineMarkdown。'
+        + '生成资产纲要时，input.sourceRevision 取资产原文（part 为 raw）的 partRevisionId，成功结果在 data.result.outlineMarkdown。'
         + '切换模板发起新生成时使用新的 X-Idempotency-Key。'
         + '默认一次性返回 JSON。发送 Accept: text/event-stream 选择 SSE。'
         + '流式成功以 result 事件结束，其数据与 JSON 的成功响应一致。进行中和开流前的错误使用 JSON。'

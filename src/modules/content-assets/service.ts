@@ -87,8 +87,10 @@ function toFolderDto(folder: FolderRow, contentCursor: string) {
   contentCursor,
  };
 }
-const parts=['raw','outline','germination'] as const; type Part=typeof parts[number];
-function checkPart(part:string):asserts part is Part{if(!parts.includes(part as Part))throw new DomainError(400,'CONTENT_ASSET_PART_INVALID');}
+export const contentAssetPartTitles = { raw: '内容', outline: '纲要', germination: '深度洞察' } as const;
+type Part = keyof typeof contentAssetPartTitles;
+const parts = Object.keys(contentAssetPartTitles);
+function checkPart(part:string):asserts part is Part{if(!parts.includes(part))throw new DomainError(400,'CONTENT_ASSET_PART_INVALID');}
 function checkContentAssetParts(values:Record<string,string>,mode:'create'|'update'|'input'='update'):void{
  for(const [part,text] of Object.entries(values)){
   checkPart(part);const limit=mode==='input'?EDITABLE_MARKDOWN_MAX_CHARS:mode==='create'&&part!=='raw'?200000:500000;

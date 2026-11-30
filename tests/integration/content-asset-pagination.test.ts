@@ -405,7 +405,13 @@ it('serves 20 metadata summaries over HTTP while detail retains the complete lat
     expect(next.json().data.items).toHaveLength(1); expect(next.json().data.nextCursor).toBeNull();
     const detail = await app.inject({ method: 'GET', url: `${url}/${ids[0]}`, headers });
     expect(detail.statusCode, detail.body).toBe(200);
-    expect(detail.json().data.parts.raw.contentMarkdown).toBe(content);
+    const emptyHash = createHash('sha256').update('').digest('hex');
+    expect(detail.json().data.parts).toEqual([
+      { part: 'raw', title: '内容', partRevisionId: expect.any(String), contentMarkdown: content,
+        contentSha256: createHash('sha256').update(content).digest('hex') },
+      { part: 'outline', title: '纲要', partRevisionId: `absent-${ids[0]}-outline`, contentMarkdown: '', contentSha256: emptyHash },
+      { part: 'germination', title: '深度洞察', partRevisionId: `absent-${ids[0]}-germination`, contentMarkdown: '', contentSha256: emptyHash },
+    ]);
   } finally { await app.close(); }
 });
 

@@ -40,8 +40,8 @@ function view(row: BindingRow): RecorderBinding {
   return { ...row, boundAt: row.boundAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
 }
 
-function checkDeviceId(deviceId: string) {
-  if (!deviceId || deviceId.trim() !== deviceId || Buffer.byteLength(deviceId) > 128
+export function checkDeviceId(deviceId: unknown): asserts deviceId is string {
+  if (typeof deviceId !== 'string' || !deviceId || deviceId.trim() !== deviceId || Buffer.byteLength(deviceId) > 128
       || Buffer.from(deviceId).toString('utf8') !== deviceId || /\p{Cc}/u.test(deviceId)) {
     throw new DomainError(400, 'RECORDER_DEVICE_ID_INVALID');
   }
@@ -51,6 +51,15 @@ function checkDeviceId(deviceId: string) {
 export async function requireActiveRecorderBinding(tx: pg.PoolClient, userId: string, bindingId: string, lockForWrite = false) {
   const { rows: [row] } = await tx.query<BindingRow>(`SELECT ${columns} FROM recorder_bindings
     WHERE user_id=$1 AND binding_id=$2 AND unbound_at IS NULL ${lockForWrite ? 'FOR SHARE' : ''}`, [userId, bindingId]);
+  if (!row) throw new DomainError(404, 'RECORDER_BINDING_NOT_FOUND');
+  return view(row);
+}
+
+/** Pin the active binding while a card request issued with just the SN is being handled. */
+export async function requireActiveRecorderByDevice(tx: pg.PoolClient, userId: string, deviceId: string) {
+  checkDeviceId(deviceId);
+  const { rows: [row] } = await tx.query<BindingRow>(`SELECT ${columns} FROM recorder_bindings
+    WHERE user_id=$1 AND device_id=$2 AND unbound_at IS NULL FOR SHARE`, [userId, deviceId]);
   if (!row) throw new DomainError(404, 'RECORDER_BINDING_NOT_FOUND');
   return view(row);
 }

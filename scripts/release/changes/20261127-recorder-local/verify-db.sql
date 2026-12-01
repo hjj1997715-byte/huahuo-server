@@ -7,6 +7,7 @@ WITH expected_indexes(table_name, index_name) AS (
          ('recorder_bindings', 'recorder_bindings_user_device_history'),
          ('content_assets', 'content_assets_recorder_source'),
          ('content_assets', 'content_assets_recorder_list'),
+         ('content_assets', 'content_assets_recorder_device'),
          ('tasks', 'tasks_recording_outline_input'),
          ('funasr_jobs', 'funasr_jobs_active_input'),
          ('funasr_jobs', 'funasr_jobs_input_history'),
@@ -93,4 +94,17 @@ UNION ALL
 SELECT 'recorder_binding_code_and_optional_model',
   (SELECT count(*) = 2 FROM pg_attribute
    WHERE attrelid='public.recorder_bindings'::regclass AND attname IN ('binding_code','model_code')
-     AND atttypid='text'::regtype AND NOT attnotnull AND NOT attisdropped);
+     AND atttypid='text'::regtype AND NOT attnotnull AND NOT attisdropped)
+UNION ALL
+SELECT 'resource_metadata_object', EXISTS (
+  SELECT 1 FROM pg_attribute a
+  JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+  WHERE a.attrelid = 'public.resources'::regclass AND a.attname = 'meta'
+    AND a.atttypid = 'jsonb'::regtype AND a.attnotnull AND NOT a.attisdropped
+    AND pg_get_expr(d.adbin, d.adrelid) = '''{}''::jsonb'
+) AND EXISTS (
+  SELECT 1 FROM pg_constraint
+  WHERE conrelid = 'public.resources'::regclass AND conname = 'resources_meta_object'
+    AND contype = 'c' AND convalidated
+) AND has_column_privilege('huahuo_api', 'public.resources', 'meta', 'SELECT')
+  AND has_column_privilege('huahuo_api', 'public.resources', 'meta', 'INSERT');

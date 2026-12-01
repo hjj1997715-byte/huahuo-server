@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
 import type { RecorderBinding } from '../../src/modules/recorder-bindings/service.js';
+import { recordingSourceId } from '../../src/modules/recorder-sync/source.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
@@ -148,5 +149,57 @@ describe('recorder binding routes against isolated PostgreSQL', () => {
     const results = await Promise.all(users.map(user => bind(user, firstClaim(deviceId))));
     expect(results.map(result => result.statusCode).sort()).toEqual([200, 409]);
     expect((await root.query('SELECT binding_id FROM recorder_bindings WHERE device_id=$1 AND unbound_at IS NULL', [deviceId])).rowCount).toBe(1);
+  });
+
+  it('returns every archived recording for the active owner and card, including tombstones without resources', async () => {
+    const owner = await account(), nextOwner = await account();
+    const deviceId = '00卡+/&.' + randomUUID(), otherDevice = deviceId + '.B';
+    const binding = await bind(owner, firstClaim(deviceId));
+    const bindingId: string = binding.json().data.bindingId;
+    const path = '/api/v1/recorder-recordings';
+    const url = path + '?deviceId=' + encodeURIComponent(deviceId);
+    const read = (user: Account, path = url) => api.inject({url: path, headers: user.headers});
+    expect((await api.inject(url)).statusCode).toBe(401);
+    expect((await read(nextOwner)).statusCode).toBe(404);
+    expect((await read(owner)).json().data).toEqual({items: []});
+    expect((await read(owner, path)).statusCode).toBe(400);
+    expect((await read(owner, path + '?bindingId=' + bindingId)).statusCode).toBe(400);
+    const oldPath = listPath + '/' + bindingId + '/recordings';
+    expect((await read(owner, oldPath)).statusCode).toBe(404);
+    const oldArchive = await api.inject({method: 'POST', url: oldPath, headers: writeHeaders(owner),
+      payload: {uploadId: randomUUID(), recordingKey: 'previous-client'}});
+    expect(oldArchive.statusCode).toBe(404);
+    const retired = await api.inject({method: 'POST', url: oldPath + '/sync-status',
+      headers: owner.headers, payload: {recordingKeys: ['previous-client']}});
+    expect(retired.statusCode).toBe(404);
+    expect(retired.json().error.code).toBe('NOT_FOUND');
+
+    const insertRecordings = (user: Account, sn: string, keys: string[]) => root.query(`
+      INSERT INTO content_assets (content_asset_id, title, source_kind, source_id, state,
+        content_asset_revision_id, etag, user_id, asset_kind)
+      SELECT gen_random_uuid(), 'offline.m4a', 'recorder_card', source_id,
+        CASE WHEN seq % 2 = 0 THEN 'deleted' ELSE 'active' END,
+        gen_random_uuid(), 'fixture', $1, 'audio'
+      FROM unnest($2::text[]) WITH ORDINALITY AS recordings(source_id, seq)`,
+    [user.userId, keys.map(key => recordingSourceId(sn, key))]);
+    const keys = Array.from({length: 113}, (_, i) => ' 甲/乙._' + i + ' ');
+    await insertRecordings(owner, deviceId, keys);
+    await insertRecordings(owner, otherDevice, ['another-card']);
+    const response = await read(owner);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    const expected = keys.map((recordingKey, index) => ({
+      recordingKey, status: index % 2 === 0 ? 'synced' : 'deleted', durationMs: null,
+    }));
+    expect(response.json().data).toEqual({items: expect.arrayContaining(expected)});
+    expect(response.json().data.items).toHaveLength(keys.length);
+    expect((await read(owner, url + '&limit=1')).statusCode).toBe(400);
+
+    expect((await api.inject({method: 'DELETE', url: listPath + '/' + bindingId,
+      headers: writeHeaders(owner)})).statusCode).toBe(200);
+    expect((await read(owner)).statusCode).toBe(404);
+    expect((await bind(nextOwner, firstClaim(deviceId))).statusCode).toBe(200);
+    expect((await read(nextOwner)).json().data).toEqual({items: []});
+    expect((await read(owner)).statusCode).toBe(404);
   });
 });

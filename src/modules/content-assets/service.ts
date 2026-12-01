@@ -1,6 +1,6 @@
 import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
-import { requireActiveRecorderBinding } from '../recorder-bindings/service.js';
-import { RECORDER_SOURCE_KIND, recordingSourceId, recordingStatuses } from '../recorder-sync/source.js';
+import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
+import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, recordingArchiveStatus, recordingSourceId } from '../recorder-sync/source.js';
 import { readRecordingProcessing, readRecordingProcessingBatch } from '../funasr/recording-status.js';
 import type { LinkExtractor } from '../../lib/link-extraction/index.js';
 import {inferAssetKind} from './asset-kind.js';
@@ -240,34 +240,47 @@ export class ContentAssetService {
    return {...page,items:page.items.map(item=>({...item,processing:states.get(item.contentAssetId)}))};
   });
  }
- async checkRecordings(scope:Scope,bindingId:string,recordingKeys:string[]){
+ async listRecordings(scope: Scope, deviceId: string) {
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
-   const binding=await requireActiveRecorderBinding(tx,scope.userId,bindingId,true);
-   return {items:await recordingStatuses(tx,scope.userId,binding.deviceId,recordingKeys)};
+   const binding=await requireActiveRecorderByDevice(tx, scope.userId, deviceId);
+   return {items: await listArchivedRecordings(tx, scope.userId, binding.deviceId)};
   });
  }
- async archiveRecording(scope:Scope,bindingId:string,input:{uploadId:string;recordingKey:string;title?:string},key:string){
+ async archiveRecording(scope:Scope,deviceId:string,input:{uploadId:string;recordingKey:string;title?:string;durationMs?:number},key:string){
+  assertRecordingDuration(input.durationMs);
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
-   const binding=await requireActiveRecorderBinding(tx,scope.userId,bindingId,true);
+   const binding=await requireActiveRecorderByDevice(tx, scope.userId, deviceId);
    const sourceId=recordingSourceId(binding.deviceId,input.recordingKey);
    await this.lockTree(tx,scope.userId,true);
    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify(['recorder-source',scope.userId,sourceId])]);
-   const lookup=async()=> (await recordingStatuses(tx,scope.userId,binding.deviceId,[input.recordingKey]))[0]!;
-   await idempotent(tx,this.secret,scope.userId,'recorder.archive',key,{bindingId,...input},async()=>{
-    const saved=await lookup();
-    if(saved.contentAssetId)return saved.contentAssetId;
-    if(!this.resourceClaims)throw new DomainError(503,'RECORDING_UPLOAD_UNAVAILABLE');
-    if(binding.generationMode==='auto' && binding.transcriptionLanguage!=='auto')throw new DomainError(409,'RECORDING_LANGUAGE_UNSUPPORTED');
-    await this.resourceClaims.ensure(tx,scope,undefined,[input.uploadId],{bindingId:binding.bindingId,recordingKey:input.recordingKey});
-    const original=await tx.query<{file_name:string}>('SELECT file_name FROM resources WHERE resource_id=$1 AND user_id=$2',[input.uploadId,scope.userId]);
+   const lookup = () => recordingArchiveStatus(tx, scope.userId, sourceId, input.recordingKey);
+   const uploadId = input.uploadId.toLowerCase();
+   const receiptScope = {bindingId: binding.bindingId, recordingKey: input.recordingKey};
+   const confirmUpload = async () => {
+    if (!this.resourceClaims) throw new DomainError(503, 'RECORDING_UPLOAD_UNAVAILABLE');
+    const saved = await lookup();
+    if (saved.contentAssetId) {
+     // Another upload already created this asset. A new receipt still has to belong to this binding.
+     await this.resourceClaims.requireCompletedUpload(scope, uploadId, receiptScope);
+     return saved.contentAssetId;
+    }
+    if (binding.generationMode === 'auto' && binding.transcriptionLanguage !== 'auto') {
+     throw new DomainError(409, 'RECORDING_LANGUAGE_UNSUPPORTED');
+    }
+    await this.resourceClaims.ensure(tx, scope, undefined, [uploadId], {...receiptScope, durationMs: input.durationMs});
+    const original=await tx.query<{file_name:string}>('SELECT file_name FROM resources WHERE resource_id=$1 AND user_id=$2',[uploadId,scope.userId]);
     const asset=await this.createAssetInTransaction(tx,scope,{
      title:input.title??original.rows[0]!.file_name,assetKind:'audio',sourceKind:RECORDER_SOURCE_KIND,sourceId,
-     resourceRefs:[{resourceId:input.uploadId,usage:'original'}],parts:{raw:''},
+     resourceRefs:[{resourceId:uploadId,usage:'original'}],parts:{raw:''},
     },undefined,binding.generationMode);
     return asset.contentAssetId;
-   });
+   };
+   // A claimed Redis receipt is removed. Remember which binding confirmed the upload for the retry window,
+   // including retries with a fresh request key. Rebinding changes both idempotency fingerprints.
+   await idempotent(tx, this.secret, scope.userId, 'recorder.archive', key, {bindingId: binding.bindingId, ...input}, () =>
+    idempotent(tx, this.secret, scope.userId, 'recorder.confirm-upload', uploadId, receiptScope, confirmUpload));
    const current=await lookup();
    const processing=current.status==='synced' && current.contentAssetId ? await readRecordingProcessing(tx,scope.userId,current.contentAssetId) : undefined;
    return {...current,processing};

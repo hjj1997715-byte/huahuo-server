@@ -33,7 +33,7 @@ App 在“添加新设备”连接蓝牙前调用 `GET /api/v1/recorder-bindings
 
 设备详情页直接使用当前账号的设备列表项。单卡刷新使用 `GET /api/v1/recorder-bindings?deviceId={SN}`，从 `data.items` 读取有效绑定，空数组表示当前账号未绑定该卡。改名、修改设置和解绑继续使用绑定 ID。
 
-新增 8 条录音卡和处理接口。上传凭证支持关联录音卡，资产列表可按绑定筛选，详情可在转写失败时播放原音。 [接口与验收记录](acceptance/recorder-v020.md)
+卡内文件同步使用 `GET /api/v1/recorder-recordings?deviceId={SN}` 一次获取本人在该卡的全部录音键，覆盖软删。App 按原始 `recordingKey` 本地匹配，替代逐批提交录音键的 POST。申请上传凭证与 `POST /api/v1/recorder-recordings` 入库均提交同一 `deviceId` 和 `recordingKey`。校验当前账号与 SN 的有效绑定后，后端使用内部绑定 ID 使解绑前发放的回执失效。原音入库接收可选的正整数毫秒 `durationMs`，全量清单对未知时长返回 `null`。上传凭证支持关联录音卡，资产列表可按绑定筛选，详情可在转写失败时播放原音。 [接口与验收记录](acceptance/recorder-v020.md)
 
 ## 创作页链接导入（2026-11-27）
 

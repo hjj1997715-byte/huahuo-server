@@ -1,5 +1,5 @@
 import { assertRecordingKey } from '../recorder-sync/source.js';
-import { requireActiveRecorderBinding } from '../recorder-bindings/service.js';
+import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
 import { idempotent } from '../../lib/idempotency.js';
 import type pg from 'pg';
 import { storageJob } from './jobs.js';
@@ -12,7 +12,7 @@ import { findUploadedObject, validateUploadedObject, withUploadLock } from './up
 const uuid=(value:string)=>/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/iu.test(value);
 const dto=(r:Record<string,unknown>)=>({resourceId:String(r.resource_id),fileName:String(r.file_name),mimeType:String(r.mime_type),sizeBytes:Number(r.size_bytes),sha256:typeof r.sha256==='string'?r.sha256:null});
 const temporaryDto=(r:TemporaryUpload)=>({resourceId:r.id,fileName:r.fileName,mimeType:r.mimeType,sizeBytes:r.sizeBytes,sha256:null});
-export interface UploadInput {fileName:string;mimeType:string;sizeBytes:bigint;workspaceId?:string;bindingId?:string;recordingKey?:string;}
+export interface UploadInput {fileName:string;mimeType:string;sizeBytes:bigint;workspaceId?:string;deviceId?:string;recordingKey?:string;}
 
 /** Uploads are temporary Redis receipts. Only a later business transaction claims a resource. */
 export class StorageService {
@@ -70,24 +70,23 @@ export class StorageService {
  async createUpload(scope:Scope,input:UploadInput,key:string){
   if(!key)throw new DomainError(400,'IDEMPOTENCY_KEY_REQUIRED');
   this.validate(input);
-  let recording: { bindingId: string; recordingKey: string } | undefined;
-  if (input.bindingId !== undefined || input.recordingKey !== undefined) {
-   if (!input.fileName.trim() || !input.bindingId || !uuid(input.bindingId) || !input.recordingKey || !input.mimeType.toLowerCase().startsWith('audio/')) {
+  const {deviceId, recordingKey} = input;
+  if (deviceId !== undefined || recordingKey !== undefined) {
+   if (!input.fileName.trim() || !deviceId || !recordingKey || !input.mimeType.toLowerCase().startsWith('audio/')) {
     throw new DomainError(400,'RECORDING_UPLOAD_INVALID');
    }
-   assertRecordingKey(input.recordingKey);
-   recording = { bindingId: input.bindingId.toLowerCase(), recordingKey: input.recordingKey };
+   assertRecordingKey(recordingKey);
   }
   const direct=this.direct();
   // Temporary files have no account-space charge or reservation. A later
   // business claim checks permanent capacity and records usage in its transaction.
   const admitted=await transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
-   if (recording) await requireActiveRecorderBinding(tx,scope.userId,recording.bindingId,true);
+   const binding = deviceId === undefined ? undefined : await requireActiveRecorderByDevice(tx, scope.userId, deviceId);
    if(!(await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR SHARE",[scope.userId])).rowCount)
     throw new DomainError(401,'UNAUTHORIZED');
    await this.authorize(tx,scope,input.workspaceId);
-   return this.uploads.admit({...recording,userId:scope.userId,fileName:input.fileName,mimeType:input.mimeType.toLowerCase(),sizeBytes:Number(input.sizeBytes),storageDriver:'aliyun-oss',storageBucket:this.config.storageAliyunOss!.bucket},key);
+   return this.uploads.admit({bindingId:binding?.bindingId,recordingKey,userId:scope.userId,fileName:input.fileName,mimeType:input.mimeType.toLowerCase(),sizeBytes:Number(input.sizeBytes),storageDriver:'aliyun-oss',storageBucket:this.config.storageAliyunOss!.bucket},key);
   });
   return withUploadLock(this.pool,admitted.id,async client=>{
    // A business claim may have committed and removed the receipt after admission.

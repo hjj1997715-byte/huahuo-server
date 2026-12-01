@@ -1,6 +1,6 @@
 # v0.2.0 录音卡后端联调与验收
 
-同一账号在不同手机登录时共用录音卡绑定。账号可以持有多张卡，每张卡同时只有一个有效所有者。解绑结束本次绑定，换绑生成新的绑定 ID。已归档的资产和原音继续归入库时的账号。[飞书评审稿](https://r1mn4zjib7v.feishu.cn/docx/EZWvdz0X8o1fAnxCR5kc0pEdnGR)
+同一时刻一张卡由一台手机使用。本人换手机后，同一账号可取回已有绑定。账号可以持有多张卡，每张卡同时只有一个有效所有者。解绑结束本次绑定，换绑生成新的绑定 ID。已归档的资产和原音继续归入库时的账号。[飞书评审稿](https://r1mn4zjib7v.feishu.cn/docx/EZWvdz0X8o1fAnxCR5kc0pEdnGR)
 
 ## App 接口
 
@@ -11,29 +11,33 @@
 | [`POST /api/v1/recorder-bindings`](https://app.apifox.com/project/8965877/apis/api-542192095) | 首次认领，或同账号换手机后取回有效绑定。新建绑定时 App 提交 SN（`deviceId`）、`bindingCode` 和 `transferMode`。本人重连可只传 SN，也可提交新码更新。 |
 | [`PATCH /api/v1/recorder-bindings/:bindingId`](https://app.apifox.com/project/8965877/apis/api-542192117) | 改名、调整自动或手动传输、调整自动或手动生成。当前转写语言支持 `auto`。 |
 | [`DELETE /api/v1/recorder-bindings/:bindingId`](https://app.apifox.com/project/8965877/apis/api-542192122) | 解绑所选录音卡，使该绑定的临时回执失效。 |
-| [`POST /api/v1/recorder-bindings/:bindingId/recordings/sync-status`](https://app.apifox.com/project/8965877/apis/api-542192136) | 上传前批量核对最多 100 个不同录音键，逐条返回尚未同步、已入库或已删除。 |
-| [`POST /api/v1/recorder-bindings/:bindingId/recordings`](https://app.apifox.com/project/8965877/apis/api-542192140) | 用完成回执确认单条原音入库。请求重试和同账号多手机并发共用同一资产。 |
+| [`GET /api/v1/recorder-recordings?deviceId={SN}`](https://app.apifox.com/project/8965877/apis/api-542192136) | 打开卡内存储页或开始同步前，一次取回本人在该卡的所有已入库录音。无分页。每项含原始 `recordingKey`、`status`（`synced` 或 `deleted`）及 `durationMs`。两种状态均从本地待同步列表和上传队列排除。 |
+| [`POST /api/v1/recorder-recordings`](https://app.apifox.com/project/8965877/apis/api-542192140) | 在请求体传卡的 `deviceId`、`recordingKey` 和 `uploadId`，用完成回执确认单条原音入库。App 可提交正整数毫秒 `durationMs`。同一台手机在响应丢失后重试，复用已有资产与首次入库的时长。 |
 | [`POST /api/v1/content-assets/:contentAssetId/processing-runs`](https://app.apifox.com/project/8965877/apis/api-542192147) | 在资产详情开始生成或按服务端返回的允许动作重试，解绑后也可使用。 |
 
-现有 `POST /api/v1/media/upload-token` 支持同时提交绑定 ID 和录音键，之后继续使用原签名 PUT、上传状态和完成接口。现有 `GET /api/v1/content-assets` 可按 `bindingId` 筛选，录音卡条目返回处理阶段及可用的 `originalResourceId`。详情和播放使用现有资产接口和 `GET /api/v1/media/resources/:resourceId/playback`，处理失败后仍可听原音。普通录音沿用 `recording`；通用创建接口将 `recorder_card` 保留给专用入库流程。录音卡资产的原音引用受保护。
+申请 [`POST /api/v1/media/upload-token`](https://app.apifox.com/project/8965877/apis/api-539018529) 时，App 对录音卡同时提交 `deviceId` 和 `recordingKey`。普通文件省略两者。后续按签名 PUT 上传，再通过 `uploadId` 查询状态或确认完成。现有 `GET /api/v1/content-assets` 可按 `bindingId` 筛选，录音卡条目返回处理阶段及可用的 `originalResourceId`。详情和播放使用现有资产接口和 `GET /api/v1/media/resources/:resourceId/playback`，处理失败后仍可听原音。普通录音沿用 `recording`；通用创建接口将 `recorder_card` 保留给专用入库流程。录音卡资产的原音引用受保护。
 
 ## 数据如何落库
 
-状态查询按 SN 读取 `recorder_bindings_active_device` 有效绑定索引。“添加新设备”遇到 `true` 时停止连接。“我的设备”沿用本人已有绑定发起重连。状态查询与正式绑定是两次独立请求，期间有其他账号先绑定时，正式绑定仍返回 409。
+全量 GET 按登录账号和 `deviceId`（原始 SN）校验有效绑定，再按同一账号和 SN 查询录音资产。查询串由 URL 编码器构造，保留 SN 的前导零、大小写和特殊字符。未绑定和他人绑定均返回 404。本人重新绑定同一张卡可读回此前录音，其他账号只能读取自己的记录。成功的空清单为 `data.items: []`。App 收到超时或失败时保留“待核对”并重试。仅完成 OSS 上传的文件要等入库成功才会进入清单。
+
+绑定状态查询按 SN 读取 `recorder_bindings_active_device` 有效绑定索引。“添加新设备”遇到 `true` 时停止连接。“我的设备”沿用本人已有绑定发起重连。状态查询与正式绑定是两次独立请求，期间有其他账号先绑定时，正式绑定仍返回 409。
 
 | 动作 | 存储及事务 |
 | --- | --- |
 | 认领与解绑 | `recorder_bindings` 记录账号、SN、蓝牙绑定码、已知型号、显示名、传输和生成模式、转写语言及绑定时间。解绑写入 `unbound_at`。有效 SN 的部分唯一索引约束并发认领。 |
-| 上传 | 文件字节写入 OSS；Redis 回执记录账号、本次绑定、录音键及已核对的对象版本。完成 PUT 或完成上传确认后，App 继续请求单条入库。 |
-| 入库 | 服务端复核当前账号和有效绑定，在一个事务内认领 `resources`、记录空间占用、创建 `content_assets`、写入 `content_asset_resource_refs` 原音引用，按生成模式登记任务。失败回滚，提交后清理临时回执。 |
+| 上传 | 文件字节写入 OSS；后端按登录账号和 SN 解析本次有效绑定，将内部 `bindingId` 与录音键写入 Redis 回执。完成确认时核验绑定和对象版本。完成 PUT 或完成上传确认后，App 继续请求单条入库。 |
+| 入库 | 后端根据账号和 SN 取得当前有效绑定，将其 `bindingId` 与签发回执时的绑定比对，再在同一事务内认领 `resources`、保存可选的 `meta.durationMs`、记录空间占用、创建 `content_assets`、写入 `content_asset_resource_refs` 原音引用，按生成模式登记任务。失败回滚，提交后清理临时回执。 |
 | 核对与删除 | 去重键为 `content_assets(user_id, source_id)`，仅适用于 `source_kind='recorder_card'`。软删后保留来源，重扫返回已删除；资产恢复后沿用原 ID。 |
 | 生成 | 自动模式随入库登记，手动模式在用户点击后登记。转写使用既有 FunASR 任务并保存正文。纲要任务读取对应正文版本和已发布模板，结果进入 `ai_template_runs`；App 可通过原有纲要结果接口获取。 |
 
 从音频反查录音卡时，先按账号校验 `resources`，再通过 `content_asset_resource_refs.resource_id` 和 `content_asset_id` 找到录音资产。`source_id` 的两段分别是 SN 与硬件录音键的 UTF-8 Base64URL 编码，以点分隔。取 SN 与资产的 `user_id` 查询 `recorder_bindings`，即可找到该用户与这张卡的绑定历史。原音与设备是一对多关系，解绑或转给另一个账号也能识别历史资产的来源。
 
-本次仅新增 `recorder_bindings` 一张业务表。已有资产、Resource、引用和任务表复用原字段。迁移追加来源索引、账号级纲要任务约束、FunASR 的进行中任务唯一索引，以及 Worker 读取模板和保存运行结果的权限。[迁移 SQL](../../migrations/0006_recorder_bindings.sql)
+录音卡功能在迁移 `0006` 新增 `recorder_bindings`，复用已有资产、原文件、引用和任务表。迁移追加来源索引、账号级纲要任务约束、FunASR 的进行中任务唯一索引，以及 Worker 读取模板和保存运行结果的权限。[迁移 SQL](../../migrations/0006_recorder_bindings.sql)
 
 迁移 `0010` 在已有绑定表增加可空字段 `binding_code text`，新绑定由服务端要求写入。App 传 1–256 个 UTF-8 字节的字符串，不能全为空白或含控制字符。服务端原样保存并返回，保留前导零。旧绑定返回 `bindingCode: null`，由本人下次连接时补录。`model_code` 改为可空，保留历史型号，新建记录返回 `modelCode: null`。绑定和设置更新的成功响应、设备列表中的每一项均包含这两个字段。 [增量迁移](../../migrations/0010_recorder_binding_code.sql)
+
+迁移 `0011` 增加 `resources.meta JSONB NOT NULL DEFAULT '{}'::jsonb`，校验顶层为对象。App 通过录音入库请求的可选字段 `durationMs` 提交时长，范围为 1 至 9007199254740991 毫秒。历史文件和缺少原音引用的录音仍返回录音键，时长为 `null`。本次新增的账号与 SN 索引同时覆盖有效和软删录音。 [增量迁移](../../migrations/0011_resource_meta.sql)
 
 ## 联调条件和风险
 
@@ -41,8 +45,8 @@
 - **后台生成。** Worker 使用 `RECORDING_OUTLINE_SERVICE_URL` 和 `RECORDING_OUTLINE_SERVICE_TOKEN` 调用专用后台执行端，发送 `prompt`、`text`、`stream: false`，以 `x-idempotency-key` 传递运行 ID，成功响应包含 `text`。下游须按运行 ID 去重并能返回原结果。默认使用已发布的 `smart_outline` 模板。ASR、纲要和 OSS 仍需在各自环境联调。蓝牙快速连接需用 App 和真机验证。
 - **原音与费用。** 自动转写因配置或额度不足而无法启动时，入库保留原音，列表与详情返回失败阶段。永久文件空间不足时，入库事务整体回滚，完成回执可在有效期内重用。
 - **供应商响应丢失。** 若转写请求可能已被接收且没有终态回执，服务端保留原任务，并要求按原任务核对供应商结果，以免重复计费。纲要恢复沿用同一运行 ID 和原模板版本；正文版本已变更时，旧结果不会写回新版本。
-- **解绑时仍在传输。** 已经签出的 OSS URL 可用到自身过期。解绑后服务端拒绝旧绑定继续申请签名、确认或认领文件；App 应停止旧队列。换绑前遗留在卡中的录音，由 App 和硬件确定可导入的范围。
-- **数据库升级。** 既有客户端曾可自填资产来源。升级前核对 `recorder_card` 是否已被占用，迁移发现存量同名来源会停止，避免误认作已核验录音。对资产和任务表建索引需要评估目标库规模和写锁窗口；历史环境需按现有账本升级。发布新版 API 前先应用 0010，客户端需能读取空型号和历史空绑定码。新旧 API 的首绑请求字段不同，应协调 API 与 App 的切换。当前清单沿用上一候选的本地演练基准。
+- **解绑时仍在传输。** 已经签出的 OSS URL 可用到自身过期。解绑后服务端拒绝旧绑定继续申请签名、确认或认领文件；即使本人解绑后立即重绑同一张卡，旧回执也不能用于新绑定入库。App 在解绑或退出账号时应停止旧队列，重连后先拉全量清单再决定可导入的文件。尚未申请凭证的本地任务由 App 隔离。
+- **数据库升级。** 既有客户端曾可自填资产来源。升级前核对 `recorder_card` 是否已被占用，迁移发现存量同名来源会停止，避免误认作已核验录音。对资产和任务表建索引需要评估目标库规模和写锁窗口；历史环境需按现有账本升级。发布新版 API 前先应用 0010，客户端需能读取空型号和历史空绑定码。新旧 API 的首绑请求字段不同，应协调 API 与 App 的切换。本轮先应用 0011，再切换全量 GET 与 App。旧的 `POST …/recordings/sync-status` 已从路由移除，全量 GET 和单条入库已改为使用 SN；客户端可以直接采用新路由。发布时评估目标资产表建索引的写锁窗口。
 
 ## 验收依据
 
@@ -54,7 +58,15 @@
 
 2026-12-01 的绑定规则变更通过 1,233 项单元与契约测试，隔离 PostgreSQL / Redis 集成测试通过 495 项、跳过 7 项。覆盖并发认领、跨账号拒绝、原账号解绑后重绑、历史空码补录、前导零和幂等重试。新增 SN 状态查询后，工作区集成测试通过 496 项、跳过 7 项。状态用例验证登录、SN 校验、本人和其他账号查询、解绑与再次认领。
 
+全量清单改用 SN 前，时长入库和按绑定查询通过 Node 26.11.0 下的类型检查、ESLint、构建和 1,233 项单元及契约测试。真实隔离 PostgreSQL 17.9 / Redis 7.4.8 集成通过 497 项，另有 7 项 Milvus 用例跳过。迁移从基线升至 0011，重放无待执行项。验收覆盖同账号重绑和跨账号转让、113 条录音含软删和缺少原音引用、录音键原样返回、时长可空、入库重试以及旧路由返回 404。上传链使用本地 OSS 替身。
+
+**单卡全量查询实测（改用 SN 前，查询录音清单的 SQL 沿用）。** 在隔离 PostgreSQL 17.9 中为同一账号的 10 张卡各构造 10,000 条录音。选中卡有 2,000 条软删、1,250 条时长未知，GET 完整返回 10,000 个不同录音键。9 字符录音键样本的 UTF-8 JSON 响应共 660,834 字节（未压缩）。通过 Fastify 注入实际路由，首次请求 47.8 ms，随后五次的中位数为 19.7 ms。查询计划命中 `content_assets_recorder_device` 和原音引用、资源的主键索引。本组数据用于验证服务端查询和序列化，实际设备的历史量、无线网络耗时及 App 解析内存待真机联调。
+
+**SN 接口验收。** 使用 Node 26.11.0 和 pnpm 10.15.1 通过类型检查、ESLint、构建及 1,233 项单元和契约测试。真实隔离 PostgreSQL／Redis 集成测试通过 497 项，另有 7 项 Milvus 用例跳过。回归覆盖含特殊字符的 SN、普通文件上传、三步使用同一 SN 签发和核验回执、软删与重绑查询、原绑定内重试、同账号解绑再重绑后拒绝旧回执，以及换账号隔离。已认领文件继续归原账号。入库后的 24 小时内，服务端通过既有幂等记录校验已消费的回执与绑定批次；超出窗口可用全量清单核对结果。这次契约切换无需再追加迁移。
+
 ## Apifox 同步
+
+主分支已回读确认全量 GET、录音入库 POST 和上传凭证 POST 均使用 `deviceId`，通用新建资产文档的录音归档链接也已改为现行路径。原 `sync-status` 与按 `bindingId` 查询或归档录音的路径均已移除。
 
 花火 AI 主分支已移除按绑定 ID 查询单卡详情的 GET 条目，保留同路径的设置更新和解绑操作。当前接口见上表，包括 [SN 绑定状态查询](https://app.apifox.com/project/8965877/apis/api-543298698)。
 

@@ -41,7 +41,10 @@ export function registerAdminRoutes(
 ){
  app.decorateRequest('adminScope');
  const cookie=(value:string,maxAge:number)=>`hh_admin_session=${value}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=${maxAge}${config.appEnv==='production'?'; Secure':''}`;
- const origin=(req:FastifyRequest)=>{if(req.headers.origin!==config.adminOrigin)throw new DomainError(403,'CSRF_ORIGIN_INVALID');};
+ const origin=(req:FastifyRequest)=>{
+  const source=req.headers.origin;
+  if(!source || (source!==config.adminOrigin && source!==config.adminLanOrigin))throw new DomainError(403,'CSRF_ORIGIN_INVALID');
+ };
  const auth=async(req:FastifyRequest)=>{req.adminScope=await service.authenticate(sessionCookie(req));};
  const csrf=async(req:FastifyRequest)=>{origin(req);service.checkCsrf(sessionCookie(req)??'',req.headers['x-csrf-token']);};
  const scope=(req:FastifyRequest)=>{if(!req.adminScope)throw new DomainError(401,'ADMIN_UNAUTHORIZED');return req.adminScope;};

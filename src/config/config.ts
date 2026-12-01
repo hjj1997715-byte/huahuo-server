@@ -5,6 +5,7 @@ import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { packageVersion } from '../observability/identity.js';
 import { loadAgentBaseUrl, loadApiServiceBaseUrl } from './service-addresses.js';
 import { randomUUID } from 'node:crypto';
+import { isIPv4 } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { loadAliyunOtpConfig, loadFeishuOtpConfig, type AliyunOtpConfig, type FeishuOtpConfig } from './sms.js';
 import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './processing-nodes.js';
@@ -38,6 +39,7 @@ export interface AppConfig {
   smsAliyun?: AliyunOtpConfig;
   smsFeishu?: FeishuOtpConfig;
   appEnv: string; agreementVersion: string; privacyVersion: string; adminOrigin: string;
+  adminLanOrigin?: string;
   billingMode: 'disabled' | 'development' | 'live'; billingPolicyVersion: string;
   storageDriver: 'local' | 's3' | 'aliyun-oss'; storageLocalRoot: string; maxUploadBytes: number;
   appPublicBaseUrl: string;
@@ -116,6 +118,15 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     const base = role === 'api-server' ? 'APP_PUBLIC_BASE_URL' : 'ADMIN_PUBLIC_BASE_URL';
     const value = url(base, appEnv === 'production' ? ['https:'] : ['http:', 'https:']);
     if (new URL(value).username || new URL(value).password) fail(base);
+  }
+  const adminOrigin = env.ADMIN_PUBLIC_BASE_URL ? new URL(env.ADMIN_PUBLIC_BASE_URL).origin : '';
+  let adminLanOrigin: string | undefined;
+  if (role === 'admin' && env.ADMIN_LAN_HOST) {
+    const host = env.ADMIN_LAN_HOST;
+    if (appEnv !== 'development' || !isIPv4(host) || !/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(host)) fail('ADMIN_LAN_HOST');
+    const lan = new URL(adminOrigin);
+    lan.hostname = host;
+    adminLanOrigin = lan.origin;
   }
   const jwtPrivateKey = env.APP_JWT_PRIVATE_KEY?.trim() ? Buffer.from(env.APP_JWT_PRIVATE_KEY.trim(), 'base64').toString('utf8') : undefined;
   const jwtPublicKey = env.APP_JWT_PUBLIC_KEY?.trim() ? Buffer.from(env.APP_JWT_PUBLIC_KEY.trim(), 'base64').toString('utf8') : undefined;
@@ -260,7 +271,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     smsAliyun, smsFeishu, appEnv,
     agreementVersion: env.USER_AGREEMENT_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     privacyVersion: env.PRIVACY_POLICY_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
-    adminOrigin: env.ADMIN_PUBLIC_BASE_URL ? new URL(env.ADMIN_PUBLIC_BASE_URL).origin : '',
+    adminOrigin, adminLanOrigin,
     billingMode, billingPolicyVersion,
     storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000', tagExtractorProvider,
     milvus: {

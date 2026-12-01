@@ -26,6 +26,8 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:3001/health/ready
 
 Compose 经由一次性 `migrate` 执行迁移，再启动四个应用角色。用 `docker compose --env-file .env ps -a` 检查各角色和迁移退出状态。Admin 使用 `http://127.0.0.1:3001/admin`，首次账号可通过现有 CLI 创建。 [Admin bootstrap](p02-identity.md#管理员-cli-和会话)
 
+开发机需要向同一可信局域网提供后台时，在本机 `.env` 中设置 `ADMIN_LAN_HOST` 为实际网卡的私有 IPv4 地址，并设置 `COMPOSE_FILE=compose.yaml:deploy/local/compose.admin-lan.yaml`（macOS/Linux）。运行 `docker compose --env-file .env up -d --no-deps --build --wait admin` 后，局域网设备可打开 `http://<ADMIN_LAN_HOST>:3001/admin`。本机仍可使用回环入口，两个地址分别登录。网卡地址变化后需更新变量并重新创建 Admin。该配置使用 HTTP，仅适用于可信开发网络。
+
 如需记录 App 参照，使用 `pnpm app:reference` 建立阶段基线，`pnpm app:reference:diff` 只读比较。
 
 ## 开发与验证

@@ -1,3 +1,7 @@
+## 本地管理后台局域网访问（2026-11-30）
+
+同一 Admin 进程在回环地址和指定的私有 IPv4 地址提供后台，登录和写入对两个来源做精确匹配。已在开发机分别验证两个入口的页面、管理员登录、会话和退出，并从独立容器网络访问局域网登录页。Chrome 已验证 HTTP 局域网下的轮播图新增。隔离 PostgreSQL、Redis 集成测试 494 项通过、7 项跳过。 [本机配置](runbooks/local-development.md#初始化与启动)
+
 ## 首页轮播图（2026-11-30，本地验收）
 
 后台新增和编辑轮播图时可选择本地 JPEG、PNG 或 WebP，单张上限为 5 MiB。点击保存后，Admin 将图片写入配置的 OSS 桶，对象键为 `<配置前缀>/home-banners/<轮播图 ID>/<内容 SHA-256>.<扩展名>`。数据库沿用 `home_banners.img_url` 保存对象地址。后台列表直接展示完整缩略图，点击可在新标签页查看原图。手填的 HTTPS 图片使用原地址，上传到 OSS 的图片在后台和首页列表中都使用有效期一小时的签名链接。Admin 需要该目录的写权限，签名使用的 RAM 身份需要读权限。 [上传与签名](../src/modules/home-banners/images.ts) · [前端接口](https://app.apifox.com/project/8965877/apis/api-542739726)

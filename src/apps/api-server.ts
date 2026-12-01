@@ -35,12 +35,10 @@ import { FunAsrStore, transcriptionQueue } from '../modules/funasr/store.js';
 import { registerFunAsrTranscripts } from '../modules/funasr/transcript-routes.js';
 import { FunAsrTranscripts } from '../modules/funasr/transcript.js';
 import { registerRecorderBindingRoutes } from '../modules/recorder-bindings/routes.js';
-import { RecorderBindingService, type RecorderBindingVerifier } from '../modules/recorder-bindings/service.js';
-import { HttpRecorderBindingVerifier } from '../modules/recorder-bindings/verifier.js';
+import { RecorderBindingService } from '../modules/recorder-bindings/service.js';
 import { RecordingProcessing, registerRecordingProcessing } from '../modules/funasr/recording-processing.js';
 export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
- recorderBindingVerifier?: RecorderBindingVerifier;
 }) {
  if(options.config.role!=='api-server')throw new Error('INVALID_API_ROLE');
  const dependencies=options.dependencies??createDependencies(options.config);
@@ -90,8 +88,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const funAsr=options.config.funAsr?.role==='api-server'?options.config.funAsr:undefined;
  const transcription=funAsr ? transcriptionQueue(funAsr.taskCredits,billing) : undefined;
  const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription);
- const verifier=options.recorderBindingVerifier ?? (options.config.recorderVerifier && new HttpRecorderBindingVerifier(options.config.recorderVerifier));
- registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!,verifier));
+ registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription));
  registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets), secret: funAsr.callbackSecret } } : {})});

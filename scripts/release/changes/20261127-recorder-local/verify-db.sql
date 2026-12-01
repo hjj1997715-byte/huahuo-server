@@ -88,4 +88,9 @@ SELECT 'outline_worker_can_read_templates_and_store_results',
   NOT EXISTS (SELECT FROM (VALUES ('scene_key'),('revision'),('catalog')) c(col)
     WHERE NOT has_column_privilege('huahuo_worker', 'public.ai_template_versions', c.col, 'SELECT')) AND
   NOT EXISTS (SELECT FROM (VALUES ('SELECT'),('INSERT'),('UPDATE')) p(priv)
-    WHERE NOT has_table_privilege('huahuo_worker', 'public.ai_template_runs', p.priv));
+    WHERE NOT has_table_privilege('huahuo_worker', 'public.ai_template_runs', p.priv))
+UNION ALL
+SELECT 'recorder_binding_code_and_optional_model',
+  (SELECT count(*) = 2 FROM pg_attribute
+   WHERE attrelid='public.recorder_bindings'::regclass AND attname IN ('binding_code','model_code')
+     AND atttypid='text'::regtype AND NOT attnotnull AND NOT attisdropped);

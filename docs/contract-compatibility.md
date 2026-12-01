@@ -25,7 +25,11 @@
 
 运营从本地上传的图片使用私有 OSS 对象。每次取列表时，`img_url` 提供有效期一小时的 HTTPS 签名链接。客户端使用完整 URL 加载图片，过期后重新获取列表。手工配置的 HTTPS 地址原样返回。
 
-## v0.2.0 录音卡（2026-11-27）
+## v0.2.0 录音卡（2026-11-27，绑定契约更新于 2026-12-01）
+
+App 在“添加新设备”连接蓝牙前调用 `GET /api/v1/recorder-bindings/status?deviceId={SN}`，成功响应的 `data` 仅含布尔值 `isBound`。本人或他人持有该 SN 的有效绑定均为 true，解绑后为 false。
+
+登录后新建绑定提交 `deviceId`（SN）、`bindingCode` 和 `transferMode`。本人重连可只传 SN，补录或更新码使用同一 POST。其他账号占用时返回 409。绑定响应的 `bindingCode` 和 `modelCode` 都允许为 null。 [绑定接口](https://app.apifox.com/project/8965877/apis/api-542192095)
 
 新增 8 条录音卡和处理接口。上传凭证支持关联录音卡，资产列表可按绑定筛选，详情可在转写失败时播放原音。 [接口与验收记录](acceptance/recorder-v020.md)
 

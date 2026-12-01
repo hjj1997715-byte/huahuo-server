@@ -19,12 +19,8 @@ if (unexpected.some(key => process.env[key]?.trim())
   throw new Error('FUNASR_CONFIG_WRONG_ROLE');
 }
 
-for (const [owner, urlKey, tokenKey] of [
-  ['api-server', 'RECORDER_VERIFIER_URL', 'RECORDER_VERIFIER_TOKEN'],
-  ['worker', 'RECORDING_OUTLINE_SERVICE_URL', 'RECORDING_OUTLINE_SERVICE_TOKEN'],
-]) {
-  const url = process.env[urlKey]?.trim(), token = process.env[tokenKey]?.trim();
-  if ((role !== owner && (url || token)) || Boolean(url) !== Boolean(token)) {
-    throw new Error('RECORDER_SERVICE_CONFIG_INVALID');
-  }
+const outlineUrl = process.env.RECORDING_OUTLINE_SERVICE_URL?.trim();
+const outlineToken = process.env.RECORDING_OUTLINE_SERVICE_TOKEN?.trim();
+if ((role !== 'worker' && (outlineUrl || outlineToken)) || Boolean(outlineUrl) !== Boolean(outlineToken)) {
+  throw new Error('RECORDER_SERVICE_CONFIG_INVALID');
 }

@@ -7,7 +7,8 @@ export type RecorderMode = 'auto' | 'manual';
 export interface RecorderBinding {
   bindingId: string;
   deviceId: string;
-  modelCode: string;
+  bindingCode: string | null;
+  modelCode: string | null;
   displayName: string | null;
   transferMode: RecorderMode;
   generationMode: RecorderMode;
@@ -16,15 +17,10 @@ export interface RecorderBinding {
   updatedAt: string;
 }
 
-export interface RecorderBindingVerifier {
-  /** Verify a fresh proof for this account and SN; the model comes from the verified device. */
-  verify(input: {userId: string; deviceId: string; proof: string}): Promise<{deviceId: string; modelCode: string} | null>;
-}
-
 export interface BindRecorderInput {
   deviceId: string;
   transferMode?: RecorderMode;
-  proof?: string;
+  bindingCode?: string;
 }
 
 export interface UpdateRecorderInput {
@@ -36,6 +32,7 @@ export interface UpdateRecorderInput {
 
 type BindingRow = Omit<RecorderBinding, 'boundAt' | 'updatedAt'> & { boundAt: Date; updatedAt: Date };
 const columns = `binding_id AS "bindingId", device_id AS "deviceId", model_code AS "modelCode",
+  binding_code AS "bindingCode",
   display_name AS "displayName", transfer_mode AS "transferMode", generation_mode AS "generationMode",
   transcription_language AS "transcriptionLanguage", bound_at AS "boundAt", updated_at AS "updatedAt"`;
 
@@ -60,12 +57,12 @@ export async function requireActiveRecorderBinding(tx: pg.PoolClient, userId: st
 
 async function currentOwner(tx: pg.PoolClient, deviceId: string) {
   const { rows: [row] } = await tx.query<{user_id: string; binding_id: string}>(`SELECT user_id, binding_id FROM recorder_bindings
-    WHERE device_id=$1 AND unbound_at IS NULL`, [deviceId]);
+    WHERE device_id=$1 AND unbound_at IS NULL FOR UPDATE`, [deviceId]);
   return row;
 }
 
 export class RecorderBindingService {
-  constructor(private readonly pool: pg.Pool, private readonly secret: string, private readonly verifier?: RecorderBindingVerifier) {}
+  constructor(private readonly pool: pg.Pool, private readonly secret: string) {}
 
   async list(scope: Scope, deviceId?: string) {
     if (deviceId !== undefined) checkDeviceId(deviceId);
@@ -79,6 +76,16 @@ export class RecorderBindingService {
     });
   }
 
+  async status(scope: Scope, deviceId: string) {
+    checkDeviceId(deviceId);
+    return transaction(this.pool, async tx => {
+      await assertScope(tx, scope);
+      const result = await tx.query(`SELECT 1 FROM recorder_bindings
+        WHERE device_id=$1 AND unbound_at IS NULL LIMIT 1`, [deviceId]);
+      return { isBound: result.rowCount === 1 };
+    });
+  }
+
   async detail(scope: Scope, bindingId: string) {
     return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
@@ -87,48 +94,36 @@ export class RecorderBindingService {
   }
 
   async bind(scope: Scope, input: BindRecorderInput, key: string): Promise<RecorderBinding> {
-    const { deviceId, transferMode } = input;
+    const { deviceId, transferMode, bindingCode } = input;
     checkDeviceId(deviceId);
-    const initial = await transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      return currentOwner(tx, deviceId);
-    });
-    if (initial && initial.user_id !== scope.userId) throw new DomainError(409, 'RECORDER_ALREADY_BOUND');
-    if (!initial && !transferMode) throw new DomainError(400, 'RECORDER_TRANSFER_MODE_REQUIRED');
-    const verified = initial ? undefined : await this.verifyFirstBinding(scope.userId, deviceId, input.proof);
+    if (bindingCode !== undefined && (!bindingCode.trim() || Buffer.byteLength(bindingCode) > 256
+        || Buffer.from(bindingCode).toString('utf8') !== bindingCode || /\p{Cc}/u.test(bindingCode))) {
+      throw new DomainError(400, 'RECORDER_BINDING_CODE_INVALID');
+    }
     return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
       await lock(tx, 'recorder-bind:' + deviceId);
-      const response = await idempotent(tx, this.secret, scope.userId, 'recorder.bind', key, { deviceId, transferMode }, async () => {
-        const owner = await currentOwner(tx, deviceId);
+      const owner = await currentOwner(tx, deviceId);
+      if (owner && owner.user_id !== scope.userId) throw new DomainError(409, 'RECORDER_ALREADY_BOUND');
+      const request = bindingCode === undefined ? { deviceId, transferMode } : { deviceId, transferMode, bindingCode };
+      const response = await idempotent(tx, this.secret, scope.userId, 'recorder.bind', key, request, async () => {
         if (owner) {
-          if (owner.user_id !== scope.userId) throw new DomainError(409, 'RECORDER_ALREADY_BOUND');
-          return requireActiveRecorderBinding(tx, scope.userId, owner.binding_id, true);
+          if (bindingCode !== undefined) {
+            await tx.query(`UPDATE recorder_bindings SET binding_code=$2, updated_at=clock_timestamp()
+              WHERE binding_id=$1 AND binding_code IS DISTINCT FROM $2`, [owner.binding_id, bindingCode]);
+          }
+          return { bindingId: owner.binding_id };
         }
-        if (!verified) throw new DomainError(409, 'RECORDER_BINDING_CHANGED');
-        const { rows } = await tx.query<BindingRow>(`INSERT INTO recorder_bindings
-          (binding_id,user_id,device_id,model_code,transfer_mode,generation_mode,transcription_language)
-          VALUES($1,$2,$3,$4,$5,'auto','auto') RETURNING ${columns}`,
-        [randomUUID(), scope.userId, deviceId, verified.modelCode, transferMode]);
-        return view(rows[0]!);
+        if (!transferMode) throw new DomainError(400, 'RECORDER_TRANSFER_MODE_REQUIRED');
+        if (bindingCode === undefined) throw new DomainError(400, 'RECORDER_BINDING_CODE_REQUIRED');
+        const bindingId = randomUUID();
+        await tx.query(`INSERT INTO recorder_bindings (binding_id,user_id,device_id,binding_code,transfer_mode)
+          VALUES($1,$2,$3,$4,$5)`, [bindingId, scope.userId, deviceId, bindingCode, transferMode]);
+        return { bindingId };
       });
       // A request replay must never advertise a historical binding as active.
       return requireActiveRecorderBinding(tx, scope.userId, response.bindingId, true);
     });
-  }
-
-  private async verifyFirstBinding(userId: string, deviceId: string, proof?: string) {
-    if (!this.verifier) throw new DomainError(503, 'RECORDER_VERIFIER_UNAVAILABLE');
-    if (!proof?.trim()) throw new DomainError(403, 'RECORDER_PROOF_REQUIRED');
-    const verified = await this.verifier.verify({ userId, deviceId, proof }).catch(error => {
-      if (error instanceof DomainError) throw error;
-      throw new DomainError(503, 'RECORDER_VERIFIER_UNAVAILABLE');
-    });
-    if (!verified || verified.deviceId !== deviceId || !verified.modelCode.trim()
-        || Buffer.byteLength(verified.modelCode) > 128 || /\p{Cc}/u.test(verified.modelCode)) {
-      throw new DomainError(403, 'RECORDER_PROOF_INVALID');
-    }
-    return verified;
   }
 
   async update(scope: Scope, bindingId: string, patch: UpdateRecorderInput, key: string) {
@@ -145,8 +140,8 @@ export class RecorderBindingService {
         if (!row) throw new DomainError(404, 'RECORDER_BINDING_NOT_FOUND');
         return view(row);
       });
-      await requireActiveRecorderBinding(tx, scope.userId, bindingId, true);
-      return response;
+      const current = await requireActiveRecorderBinding(tx, scope.userId, bindingId, true);
+      return { ...response, bindingCode: current.bindingCode };
     });
   }
 

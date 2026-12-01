@@ -14,7 +14,7 @@ const Empty = Type.Object({}, Strict);
 const BindBody = Type.Object({
   deviceId: DeviceId,
   transferMode: Type.Optional(Mode),
-  proof: Type.Optional(Text(8192)),
+  bindingCode: Type.Optional(Text(256)),
 }, Strict);
 const SettingsBody = Type.Object({
   displayName: Type.Optional(Text(120)),
@@ -23,7 +23,8 @@ const SettingsBody = Type.Object({
   transcriptionLanguage: Type.Optional(Type.Literal('auto')),
 }, { ...Strict, minProperties: 1 });
 const Binding = Type.Object({
-  bindingId: Id, deviceId: DeviceId, modelCode: Text(128), displayName: Type.Union([Type.String(), Type.Null()]),
+  bindingId: Id, deviceId: DeviceId, bindingCode: Type.Union([Text(256), Type.Null()]),
+  modelCode: Type.Union([Text(128), Type.Null()]), displayName: Type.Union([Type.String(), Type.Null()]),
   transferMode: Mode, generationMode: Mode, transcriptionLanguage: Type.String(), boundAt: Timestamp, updatedAt: Timestamp,
 }, Strict);
 const errors = { 400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 503: ErrorSchema };
@@ -39,6 +40,20 @@ export function registerRecorderBindingRoutes(app: FastifyInstance, service: Rec
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     return success(await service.list(scope(request), request.query.deviceId), request.id);
+  });
+  app.get<{Querystring: {deviceId: string}}>(listPath + '/status', {
+    schema: {
+      summary: '按 SN 查询录音卡当前是否已绑定账号',
+      querystring: Type.Object({ deviceId: DeviceId }, Strict),
+      response: {
+        200: Envelope(Type.Object({ isBound: Type.Boolean() }, Strict)),
+        400: ErrorSchema,
+        401: ErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return success(await service.status(scope(request), request.query.deviceId), request.id);
   });
   app.post<{Body: Static<typeof BindBody>}>(listPath, {
     schema: { summary: '绑定录音卡或获取本人已有的绑定', body: BindBody, querystring: Empty, response: bindingResponse },

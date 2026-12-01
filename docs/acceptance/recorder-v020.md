@@ -7,9 +7,8 @@
 | 请求 | 使用位置 |
 | --- | --- |
 | [`GET /api/v1/recorder-bindings/status?deviceId={SN}`](https://app.apifox.com/project/8965877/apis/api-543298698) | “添加新设备”在连接蓝牙前查询。登录后可查单张卡，`data.isBound` 是唯一业务字段。任何账号持有有效绑定时为 `true`，从未绑定或已解绑时为 `false`。 |
-| [`GET /api/v1/recorder-bindings`](https://app.apifox.com/project/8965877/apis/api-542191962) | 首页的设备列表。传 `deviceId` 可精确查找本人当前绑定的 SN。 |
+| [`GET /api/v1/recorder-bindings`](https://app.apifox.com/project/8965877/apis/api-542191962) | 首页展示本人有效绑定。设备详情直接使用选中的列表项，按 `deviceId`（SN）可刷新单张卡的蓝牙绑定码、名称和设置，解绑后返回空列表。 |
 | [`POST /api/v1/recorder-bindings`](https://app.apifox.com/project/8965877/apis/api-542192095) | 首次认领，或同账号换手机后取回有效绑定。新建绑定时 App 提交 SN（`deviceId`）、`bindingCode` 和 `transferMode`。本人重连可只传 SN，也可提交新码更新。 |
-| [`GET /api/v1/recorder-bindings/:bindingId`](https://app.apifox.com/project/8965877/apis/api-542192109) | 读取本人有效绑定的设备详情、蓝牙绑定码和设置。 |
 | [`PATCH /api/v1/recorder-bindings/:bindingId`](https://app.apifox.com/project/8965877/apis/api-542192117) | 改名、调整自动或手动传输、调整自动或手动生成。当前转写语言支持 `auto`。 |
 | [`DELETE /api/v1/recorder-bindings/:bindingId`](https://app.apifox.com/project/8965877/apis/api-542192122) | 解绑所选录音卡，使该绑定的临时回执失效。 |
 | [`POST /api/v1/recorder-bindings/:bindingId/recordings/sync-status`](https://app.apifox.com/project/8965877/apis/api-542192136) | 上传前批量核对最多 100 个不同录音键，逐条返回尚未同步、已入库或已删除。 |
@@ -34,7 +33,7 @@
 
 本次仅新增 `recorder_bindings` 一张业务表。已有资产、Resource、引用和任务表复用原字段。迁移追加来源索引、账号级纲要任务约束、FunASR 的进行中任务唯一索引，以及 Worker 读取模板和保存运行结果的权限。[迁移 SQL](../../migrations/0006_recorder_bindings.sql)
 
-迁移 `0010` 在已有绑定表增加可空字段 `binding_code text`，新绑定由服务端要求写入。App 传 1–256 个 UTF-8 字节的字符串，不能全为空白或含控制字符。服务端原样保存并返回，保留前导零。旧绑定返回 `bindingCode: null`，由本人下次连接时补录。`model_code` 改为可空，保留历史型号，新建记录返回 `modelCode: null`。绑定、列表、详情和设置更新的成功响应共用此结构。 [增量迁移](../../migrations/0010_recorder_binding_code.sql)
+迁移 `0010` 在已有绑定表增加可空字段 `binding_code text`，新绑定由服务端要求写入。App 传 1–256 个 UTF-8 字节的字符串，不能全为空白或含控制字符。服务端原样保存并返回，保留前导零。旧绑定返回 `bindingCode: null`，由本人下次连接时补录。`model_code` 改为可空，保留历史型号，新建记录返回 `modelCode: null`。绑定和设置更新的成功响应、设备列表中的每一项均包含这两个字段。 [增量迁移](../../migrations/0010_recorder_binding_code.sql)
 
 ## 联调条件和风险
 
@@ -57,7 +56,7 @@
 
 ## Apifox 同步
 
-花火 AI 主分支已更新并回读绑定、设备列表、详情和设置更新四条既有接口的请求、响应及示例，并新增、回读了 [SN 绑定状态查询](https://app.apifox.com/project/8965877/apis/api-543298698)。
+花火 AI 主分支已移除按绑定 ID 查询单卡详情的 GET 条目，保留同路径的设置更新和解绑操作。当前接口见上表，包括 [SN 绑定状态查询](https://app.apifox.com/project/8965877/apis/api-543298698)。
 
 已在花火 AI 项目（8965877）主分支（8771298）回读确认 7 条原接口。设备范围的上传、解绑和原音访问见[申请上传凭证](https://app.apifox.com/project/8965877/apis/api-539018529)、[完成上传](https://app.apifox.com/project/8965877/apis/api-539018533)和[播放原音](https://app.apifox.com/project/8965877/apis/api-539018520)。保留来源、按卡筛选、处理状态和原音引用约束见[资产创建](https://app.apifox.com/project/8965877/apis/api-539018651)、[列表](https://app.apifox.com/project/8965877/apis/api-539018656)、[详情](https://app.apifox.com/project/8965877/apis/api-539018659)和[更新](https://app.apifox.com/project/8965877/apis/api-539018661)。
 

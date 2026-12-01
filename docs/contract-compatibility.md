@@ -31,6 +31,8 @@ App 在“添加新设备”连接蓝牙前调用 `GET /api/v1/recorder-bindings
 
 登录后新建绑定提交 `deviceId`（SN）、`bindingCode` 和 `transferMode`。本人重连可只传 SN，补录或更新码使用同一 POST。其他账号占用时返回 409。绑定响应的 `bindingCode` 和 `modelCode` 都允许为 null。 [绑定接口](https://app.apifox.com/project/8965877/apis/api-542192095)
 
+设备详情页直接使用当前账号的设备列表项。单卡刷新使用 `GET /api/v1/recorder-bindings?deviceId={SN}`，从 `data.items` 读取有效绑定，空数组表示当前账号未绑定该卡。改名、修改设置和解绑继续使用绑定 ID。
+
 新增 8 条录音卡和处理接口。上传凭证支持关联录音卡，资产列表可按绑定筛选，详情可在转写失败时播放原音。 [接口与验收记录](acceptance/recorder-v020.md)
 
 ## 创作页链接导入（2026-11-27）

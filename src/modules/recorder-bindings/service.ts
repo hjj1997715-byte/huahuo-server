@@ -86,13 +86,6 @@ export class RecorderBindingService {
     });
   }
 
-  async detail(scope: Scope, bindingId: string) {
-    return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      return requireActiveRecorderBinding(tx, scope.userId, bindingId);
-    });
-  }
-
   async bind(scope: Scope, input: BindRecorderInput, key: string): Promise<RecorderBinding> {
     const { deviceId, transferMode, bindingCode } = input;
     checkDeviceId(deviceId);

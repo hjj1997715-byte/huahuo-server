@@ -106,7 +106,9 @@ describe('recorder binding routes against isolated PostgreSQL', () => {
     expect((await api.inject({ url: filtered, headers: other.headers })).json().data.items).toEqual([]);
 
     const detailPath = listPath + '/' + binding.bindingId;
-    expect((await api.inject({ url: detailPath, headers: other.headers })).statusCode).toBe(404);
+    const removedDetail = await api.inject({ url: detailPath, headers: owner.headers });
+    expect(removedDetail.statusCode).toBe(404);
+    expect(removedDetail.json().error.code).toBe('NOT_FOUND');
     const patch = { displayName: '会议用卡', generationMode: 'manual', transferMode: 'auto', transcriptionLanguage: 'auto' };
     const change = (user: Account, key: string) =>
       api.inject({ method: 'PATCH', url: detailPath, headers: writeHeaders(user, key), payload: patch });
@@ -115,7 +117,8 @@ describe('recorder binding routes against isolated PostgreSQL', () => {
     expect((await end(other, randomUUID())).statusCode).toBe(404);
     const changeKey = randomUUID();
     expect((await change(secondPhone, changeKey)).json().data).toMatchObject(patch);
-    expect((await api.inject({ url: detailPath, headers: owner.headers })).json().data).toMatchObject(patch);
+    const refreshed = await api.inject({ url: filtered, headers: owner.headers });
+    expect(refreshed.json().data.items).toEqual([{ ...binding, ...patch, updatedAt: expect.any(String) }]);
     const refreshKey = randomUUID();
     const refresh = { deviceId, bindingCode: '000997' };
     expect((await bind(secondPhone, refresh, refreshKey)).json().data).toMatchObject({bindingId: binding.bindingId, bindingCode: '000997', ...patch});
@@ -126,7 +129,6 @@ describe('recorder binding routes against isolated PostgreSQL', () => {
     const ended = await end(owner, endKey);
     expect(ended.statusCode).toBe(200);
     expect((await change(secondPhone, changeKey)).statusCode).toBe(404);
-    expect((await api.inject({ url: detailPath, headers: owner.headers })).statusCode).toBe(404);
     expect((await api.inject({ url: filtered, headers: owner.headers })).json().data.items).toEqual([]);
 
     expect((await bind(other, { deviceId, transferMode: 'auto' })).json().error.code).toBe('RECORDER_BINDING_CODE_REQUIRED');

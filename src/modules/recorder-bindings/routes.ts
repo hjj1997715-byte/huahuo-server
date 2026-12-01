@@ -58,12 +58,6 @@ export function registerRecorderBindingRoutes(app: FastifyInstance, service: Rec
   app.post<{Body: Static<typeof BindBody>}>(listPath, {
     schema: { summary: '绑定录音卡或获取本人已有的绑定', body: BindBody, querystring: Empty, response: bindingResponse },
   }, async request => success(await service.bind(scope(request), request.body, idempotencyKey(request, 'required')!), request.id));
-  app.get<{Params: Static<typeof Params>}>(detailPath, {
-    schema: { summary: '读取录音卡绑定及设置', params: Params, querystring: Empty, response: bindingResponse },
-  }, async (request, reply) => {
-    reply.header('Cache-Control', 'no-store');
-    return success(await service.detail(scope(request), request.params.bindingId), request.id);
-  });
   app.patch<{Params: Static<typeof Params>; Body: Static<typeof SettingsBody>}>(detailPath, {
     schema: { summary: '更新当前账号的录音卡名称及设置', params: Params, body: SettingsBody, querystring: Empty, response: bindingResponse },
   }, async request => success(await service.update(scope(request), request.params.bindingId, request.body, idempotencyKey(request, 'required')!), request.id));

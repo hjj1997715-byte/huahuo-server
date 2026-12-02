@@ -17,6 +17,7 @@ const controlFiles = new Set([
   '.codex/config.toml', 'scripts/codegraph-worktree.sh',
 ]);
 const noApplicationChange = path => controlFiles.has(path) || path.startsWith('docs/') || path.startsWith('.agents/skills/')
+  || path.startsWith('deploy/k8s/')
   || ['.github/CODEOWNERS', '.gitignore', 'AGENTS.md'].includes(path);
 
 /** Read merged-PR changes, including rename sources; never run test code/artifacts. */
@@ -83,7 +84,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const result = await resolveTestReleaseTrigger(await readReleaseEventContext(), process.env.GH_TOKEN);
     if (!process.env.GITHUB_ENV || !process.env.GITHUB_OUTPUT) fail('TEST_RELEASE_OUTPUT_REQUIRED');
     await appendFile(process.env.GITHUB_ENV, `TEST_RELEASE_SHA=${result.targetSha}\n`);
-    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\n`);
+    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\n`);
     console.log(JSON.stringify({ status: result.deploy ? 'candidate-verified' : 'skipped', ...result }));
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
       `Test candidate: ${result.targetSha}\n\n${result.deploy ? 'CI/source verified; entering the existing five-stage release.'

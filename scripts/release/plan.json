@@ -1,14 +1,21 @@
 {
   "version": 1,
-  "id": "20261202-test-ack-automation-acceptance",
-  "baseRevision": "69c55c0a4c34b7e925882f60da48dbe7305bdc1c",
-  "services": ["api-server", "admin", "worker", "scheduler"],
+  "id": "20261202-funasr-ack-vpc",
+  "baseRevision": "19ee50fc3872bd50bc8d8a30c1ca250999a89dc0",
+  "services": ["worker"],
   "database": {
     "migrations": [],
     "verifySql": null,
-    "dataChange": {"mode": "none", "reason": "基于已完成维护发布的 #81 验收测试 ACK 自动部署。"}
+    "dataChange": {"mode": "none", "reason": "仅增加 Worker 的 ACK VPC 接入点选项。"}
   },
-  "configuration": {"mode": "reuse", "changes": [], "reviewedFiles": []},
+  "configuration": {
+    "mode": "reuse",
+    "changes": [
+      {"key": "FUNASR_ACK_ENDPOINT_MODE", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": true}
+    ],
+    "reviewedFiles": ["deploy/k8s/config/worker.env.example", "src/integrations/funasr-compute/config.ts"],
+    "verifyFile": "scripts/release/changes/20261202-funasr-ack-vpc/verify-config.mjs"
+  },
   "dependencies": [],
   "backfill": {"required": false, "reference": null},
   "compatibility": {"database": true, "api": true, "tasks": true, "configuration": true},

@@ -143,14 +143,14 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     expect(await uploads.get(upload.uploadId)).toBeUndefined();
     expect(await assets.archiveRecording(user.scope,deviceId,input,originalRequestKey)).toEqual(first);
     expect(await databaseCounts(user.userId)).toMatchObject({resources:1,reservations:1,tasks:0});
-    expect((await root.query('SELECT meta FROM resources WHERE resource_id=$1', [upload.uploadId])).rows[0])
-      .toEqual({meta: {durationMs: 83500}});
+    expect((await root.query('SELECT size_bytes::text, meta FROM resources WHERE resource_id=$1', [upload.uploadId])).rows[0])
+      .toEqual({size_bytes: String(bytes.byteLength), meta: {durationMs: 83500}});
     await expect(root.query("UPDATE resources SET meta='[]'::jsonb WHERE resource_id=$1", [upload.uploadId]))
       .rejects.toMatchObject({code: '23514', constraint: 'resources_meta_object'});
     await expect(root.query('UPDATE resources SET meta=NULL WHERE resource_id=$1', [upload.uploadId]))
       .rejects.toMatchObject({code: '23502'});
     await assets.archiveRecording(user.scope,deviceId,{...input,durationMs:1},randomUUID());
-    const synced = {recordingKey, status: 'synced', durationMs: 83500};
+    const synced = {recordingKey, recordedAt: null, status: 'synced', durationMs: 83500, sizeBytes: bytes.byteLength};
     expect(await assets.listRecordings(user.scope, deviceId)).toEqual({items: [synced]});
     const id = first!.contentAssetId!;
     const page = await assets.listContentAssets(user.scope,undefined,undefined,bindingId);
@@ -234,7 +234,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
 
   it('serves persisted recording state through the app when automatic transcription is unavailable', async () => {
     const user = await fixture();
-    const bindingId = randomUUID(), deviceId = '00SN+/' + randomUUID(), recordingKey = 'sample';
+    const bindingId = randomUUID(), deviceId = '00SN+/' + randomUUID(), recordingKey = '20260916170047';
     await root.query(`INSERT INTO recorder_bindings(binding_id,user_id,device_id,model_code,transfer_mode)
       VALUES($1,$2,$3,'fixture','auto')`, [bindingId,user.userId,deviceId]);
     const app = await buildApiServer({config: {...config,funAsr:undefined}});
@@ -272,7 +272,9 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       }});
       const listed = await app.inject({method:'GET',url:base,query:{deviceId},headers});
       expect(listed.statusCode,listed.body).toBe(200);
-      expect(listed.json().data).toEqual({items:[{recordingKey,status:'synced',durationMs:null}]});
+      expect(listed.json().data).toEqual({items:[
+        {recordingKey, recordedAt: '2026-09-16 17:00:47', status: 'synced', durationMs: null, sizeBytes: bytes.byteLength},
+      ]});
       expect((await root.query('SELECT meta FROM resources WHERE resource_id=$1', [upload.resourceId])).rows[0])
         .toEqual({meta:{}});
       const page = await app.inject({method:'GET',url:'/api/v1/content-assets?bindingId='+bindingId,headers});

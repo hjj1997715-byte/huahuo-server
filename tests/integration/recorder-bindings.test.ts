@@ -182,14 +182,43 @@ describe('recorder binding routes against isolated PostgreSQL', () => {
         gen_random_uuid(), 'fixture', $1, 'audio'
       FROM unnest($2::text[]) WITH ORDINALITY AS recordings(source_id, seq)`,
     [user.userId, keys.map(key => recordingSourceId(sn, key))]);
-    const keys = Array.from({length: 113}, (_, i) => ' 甲/乙._' + i + ' ');
+    const clockExamples = new Map<string, string | null>([
+      ['20261120180334', '2026-11-20 18:03:34'],
+      ['20000229000000', '2000-02-29 00:00:00'],
+      ['00010101000000', '0001-01-01 00:00:00'],
+      ['99991231235959', '9999-12-31 23:59:59'],
+      ['00000101000000', null],
+      ['19000229120000', null],
+      ['20260431120000', null],
+      ['20261301000000', null],
+      ['20261120240000', null],
+      ['20261120186000', null],
+      ['20261120180360', null],
+      ['20261120180334.m4a', null],
+      ['20261120180334\n', null],
+      ['２０２６１１２０１８０３３４', null],
+    ]);
+    const legacyKeys = Array.from({length: 113 - clockExamples.size}, (_, i) => ' 甲/乙._' + i + ' ');
+    const keys = [...clockExamples.keys(), ...legacyKeys];
     await insertRecordings(owner, deviceId, keys);
     await insertRecordings(owner, otherDevice, ['another-card']);
+    // A stale cross-account original reference must not reveal the other user's file size.
+    const foreignResourceId = randomUUID();
+    const foreignLink = await root.query(`WITH foreign_resource AS (
+      INSERT INTO resources (resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
+      VALUES ($1,$2,'foreign.m4a','audio/mp4',817,$1,'fixture','local','ready') RETURNING resource_id
+    )
+    INSERT INTO content_asset_resource_refs (content_asset_id,resource_id,usage,ref_order)
+    SELECT a.content_asset_id,r.resource_id,'original',0 FROM content_assets a CROSS JOIN foreign_resource r
+    WHERE a.user_id=$3 AND a.source_kind='recorder_card' AND a.source_id=$4`,
+    [foreignResourceId, nextOwner.userId, owner.userId, recordingSourceId(deviceId, '20261120180334')]);
+    expect(foreignLink.rowCount).toBe(1);
     const response = await read(owner);
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['cache-control']).toBe('no-store');
     const expected = keys.map((recordingKey, index) => ({
-      recordingKey, status: index % 2 === 0 ? 'synced' : 'deleted', durationMs: null,
+      recordingKey, recordedAt: clockExamples.get(recordingKey) ?? null,
+      status: index % 2 === 0 ? 'synced' : 'deleted', durationMs: null, sizeBytes: null,
     }));
     expect(response.json().data).toEqual({items: expect.arrayContaining(expected)});
     expect(response.json().data.items).toHaveLength(keys.length);

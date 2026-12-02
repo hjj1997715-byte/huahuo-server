@@ -11,7 +11,7 @@
 | [`POST /api/v1/recorder-bindings`](https://app.apifox.com/project/8965877/apis/api-542192095) | 首次认领，或同账号换手机后取回有效绑定。新建绑定时 App 提交 SN（`deviceId`）、`bindingCode` 和 `transferMode`。本人重连可只传 SN，也可提交新码更新。 |
 | [`PATCH /api/v1/recorder-bindings/:bindingId`](https://app.apifox.com/project/8965877/apis/api-542192117) | 改名、调整自动或手动传输、调整自动或手动生成。当前转写语言支持 `auto`。 |
 | [`DELETE /api/v1/recorder-bindings/:bindingId`](https://app.apifox.com/project/8965877/apis/api-542192122) | 解绑所选录音卡，使该绑定的临时回执失效。 |
-| [`GET /api/v1/recorder-recordings?deviceId={SN}`](https://app.apifox.com/project/8965877/apis/api-542192136) | 打开卡内存储页或开始同步前，一次取回本人在该卡的所有已入库录音。无分页。每项含原始 `recordingKey`、`status`（`synced` 或 `deleted`）及 `durationMs`。两种状态均从本地待同步列表和上传队列排除。 |
+| [`GET /api/v1/recorder-recordings?deviceId={SN}`](https://app.apifox.com/project/8965877/apis/api-542192136) | 打开卡内存储页或开始同步前，一次取回本人在该卡的所有已入库录音。无分页。每项含原始 `recordingKey`、`status`（`synced` 或 `deleted`）、`durationMs`、`sizeBytes`（原音文件的字节数）和供展示的 `recordedAt`。两种状态均从本地待同步列表和上传队列排除。 |
 | [`POST /api/v1/recorder-recordings`](https://app.apifox.com/project/8965877/apis/api-542192140) | 在请求体传卡的 `deviceId`、`recordingKey` 和 `uploadId`，用完成回执确认单条原音入库。App 可提交正整数毫秒 `durationMs`。同一台手机在响应丢失后重试，复用已有资产与首次入库的时长。 |
 | [`POST /api/v1/content-assets/:contentAssetId/processing-runs`](https://app.apifox.com/project/8965877/apis/api-542192147) | 在资产详情开始生成或按服务端返回的允许动作重试，解绑后也可使用。 |
 
@@ -20,6 +20,8 @@
 ## 数据如何落库
 
 全量 GET 按登录账号和 `deviceId`（原始 SN）校验有效绑定，再按同一账号和 SN 查询录音资产。查询串由 URL 编码器构造，保留 SN 的前导零、大小写和特殊字符。未绑定和他人绑定均返回 404。本人重新绑定同一张卡可读回此前录音，其他账号只能读取自己的记录。成功的空清单为 `data.items: []`。App 收到超时或失败时保留“待核对”并重试。仅完成 OSS 上传的文件要等入库成功才会进入清单。
+
+全量清单按原始录音标识生成 `recordedAt`。例如 `20261120180334` 返回 `2026-11-20 18:03:34`，沿用录音卡钟面时间。非 14 位 ASCII 数字或无效日期时间返回 `null`，录音仍出现在清单中。App 展示时间取 `recordedAt`，本地去重取 `recordingKey`。列表通过资产的 `original` 引用读取同一账号下原文件的 `resources.size_bytes`，以整数 `sizeBytes` 返回。软删录音仍有关联原文件时也返回大小；缺少原文件或引用时返回 `null`。文件大小只保存在已有列中。
 
 绑定状态查询按 SN 读取 `recorder_bindings_active_device` 有效绑定索引。“添加新设备”遇到 `true` 时停止连接。“我的设备”沿用本人已有绑定发起重连。状态查询与正式绑定是两次独立请求，期间有其他账号先绑定时，正式绑定仍返回 409。
 
@@ -60,9 +62,11 @@
 
 全量清单改用 SN 前，时长入库和按绑定查询通过 Node 26.11.0 下的类型检查、ESLint、构建和 1,233 项单元及契约测试。真实隔离 PostgreSQL 17.9 / Redis 7.4.8 集成通过 497 项，另有 7 项 Milvus 用例跳过。迁移从基线升至 0011，重放无待执行项。验收覆盖同账号重绑和跨账号转让、113 条录音含软删和缺少原音引用、录音键原样返回、时长可空、入库重试以及旧路由返回 404。上传链使用本地 OSS 替身。
 
-**单卡全量查询实测（改用 SN 前，查询录音清单的 SQL 沿用）。** 在隔离 PostgreSQL 17.9 中为同一账号的 10 张卡各构造 10,000 条录音。选中卡有 2,000 条软删、1,250 条时长未知，GET 完整返回 10,000 个不同录音键。9 字符录音键样本的 UTF-8 JSON 响应共 660,834 字节（未压缩）。通过 Fastify 注入实际路由，首次请求 47.8 ms，随后五次的中位数为 19.7 ms。查询计划命中 `content_assets_recorder_device` 和原音引用、资源的主键索引。本组数据用于验证服务端查询和序列化，实际设备的历史量、无线网络耗时及 App 解析内存待真机联调。
+**单卡全量查询实测（改用 SN、增加时间及大小字段前）。** 在隔离 PostgreSQL 17.9 中为同一账号的 10 张卡各构造 10,000 条录音。选中卡有 2,000 条软删、1,250 条时长未知，GET 完整返回 10,000 个不同录音键。9 字符录音键样本的 UTF-8 JSON 响应共 660,834 字节（未压缩）。通过 Fastify 注入实际路由，首次请求 47.8 ms，随后五次的中位数为 19.7 ms。查询计划命中 `content_assets_recorder_device` 和原音引用、资源的主键索引。本组数据用于验证服务端查询和序列化，实际设备的历史量、无线网络耗时及 App 解析内存待真机联调。
 
 **SN 接口验收。** 使用 Node 26.11.0 和 pnpm 10.15.1 通过类型检查、ESLint、构建及 1,233 项单元和契约测试。真实隔离 PostgreSQL／Redis 集成测试通过 497 项，另有 7 项 Milvus 用例跳过。回归覆盖含特殊字符的 SN、普通文件上传、三步使用同一 SN 签发和核验回执、软删与重绑查询、原绑定内重试、同账号解绑再重绑后拒绝旧回执，以及换账号隔离。已认领文件继续归原账号。入库后的 24 小时内，服务端通过既有幂等记录校验已消费的回执与绑定批次；超出窗口可用全量清单核对结果。这次契约切换无需再追加迁移。
+
+2026-12-02 的全量响应验证通过 1,233 项单元及契约测试和 497 项隔离 PostgreSQL／Redis 集成测试，另有 7 项 Milvus 用例跳过。上传链使用本地 OSS 替身，核对了返回的实际字节数、软删和恢复、缺少本人原音、不同账号原音引用，以及录音卡时间显示。
 
 ## Apifox 同步
 

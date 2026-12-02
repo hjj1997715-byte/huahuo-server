@@ -9,12 +9,12 @@ export interface RecordingUpload {
   durationMs?: number;
 }
 
-function isDurationMs(value: unknown): value is number {
+function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 export function assertRecordingDuration(value: unknown): void {
-  if (value !== undefined && !isDurationMs(value)) throw new DomainError(400, 'RECORDING_DURATION_INVALID');
+  if (value !== undefined && !isPositiveSafeInteger(value)) throw new DomainError(400, 'RECORDING_DURATION_INVALID');
 }
 
 export function assertRecordingKey(key: string): void {
@@ -33,6 +33,20 @@ export function recordingSourceId(deviceId: string, recordingKey: string): strin
   return recorderDevicePrefix(deviceId) + '.' + Buffer.from(recordingKey).toString('base64url');
 }
 
+function recordingTimeFromKey(key: string): string | null {
+  const parts = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/u.exec(key);
+  if (!parts || parts[1] === '0000') return null;
+
+  const [, year, month, day, hour, minute, second] = parts;
+  const date = `${year}-${month}-${day}`;
+  const time = `${hour}:${minute}:${second}`;
+  // Round-trip in UTC to reject normalized dates (e.g. February 30) independently of the host timezone.
+  const iso = `${date}T${time}.000Z`;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString() !== iso) return null;
+  return `${date} ${time}`;
+}
+
 export async function recordingArchiveStatus(tx: pg.PoolClient, userId: string, sourceId: string, recordingKey: string) {
   const { rows: [asset] } = await tx.query<{ content_asset_id: string; state: string; resource_id: string | null }>(`
     SELECT a.content_asset_id, a.state, ref.resource_id FROM content_assets a
@@ -45,20 +59,31 @@ export async function recordingArchiveStatus(tx: pg.PoolClient, userId: string, 
 }
 
 export async function listArchivedRecordings(tx: pg.PoolClient, userId: string, deviceId: string) {
-  const { rows } = await tx.query<{ encoded_key: string; state: 'active' | 'deleted'; duration_ms: unknown }>(`
-    SELECT split_part(a.source_id, '.', 2) AS encoded_key, a.state, (
-      SELECT r.meta->'durationMs'
+  const { rows } = await tx.query<{
+    encoded_key: string;
+    state: 'active' | 'deleted';
+    duration_ms: unknown;
+    size_bytes: number | null;
+  }>(`
+    SELECT split_part(a.source_id, '.', 2) AS encoded_key, a.state, original.duration_ms, original.size_bytes
+    FROM content_assets a
+    LEFT JOIN LATERAL (
+      SELECT r.meta->'durationMs' AS duration_ms, r.size_bytes::double precision AS size_bytes
       FROM content_asset_resource_refs ref
       JOIN resources r ON r.resource_id = ref.resource_id AND r.user_id = a.user_id
       WHERE ref.content_asset_id = a.content_asset_id AND ref.usage = 'original'
       ORDER BY ref.ref_order LIMIT 1
-    ) AS duration_ms
-    FROM content_assets a
+    ) original ON true
     WHERE a.user_id = $1 AND a.source_kind = 'recorder_card' AND split_part(a.source_id, '.', 1) = $2`,
     [userId, recorderDevicePrefix(deviceId)]);
-  return rows.map(row => ({
-    recordingKey: Buffer.from(row.encoded_key, 'base64url').toString('utf8'),
-    status: row.state === 'deleted' ? 'deleted' as const : 'synced' as const,
-    durationMs: isDurationMs(row.duration_ms) ? row.duration_ms : null,
-  }));
+  return rows.map(row => {
+    const recordingKey = Buffer.from(row.encoded_key, 'base64url').toString('utf8');
+    return {
+      recordingKey,
+      recordedAt: recordingTimeFromKey(recordingKey),
+      status: row.state === 'deleted' ? 'deleted' as const : 'synced' as const,
+      durationMs: isPositiveSafeInteger(row.duration_ms) ? row.duration_ms : null,
+      sizeBytes: isPositiveSafeInteger(row.size_bytes) ? row.size_bytes : null,
+    };
+  });
 }

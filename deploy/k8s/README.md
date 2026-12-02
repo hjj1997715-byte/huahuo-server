@@ -65,7 +65,7 @@ done
 
 ## 测试 CPU 服务共用单节点
 
-测试池 `nodepool-cpu` 使用 AMD64 32 核、64 GiB 按量实例。节点池允许 0 到 1 台，关闭 ACK 的自动伸缩，由常驻业务节点上的 `content` Worker 协调 `desired_size`。任一服务有任务时申请一台。两个服务独立探测就绪，已就绪的服务可以先接单。两边排队、在途和待确认结果均为空后开始计时，默认连续 300 秒空闲才归零。节点池为零时，推理 Deployment 仍各保留一个副本，Pod 可处于 Pending。
+测试池 `nodepool-cpu` 使用 AMD64 32 核、64 GiB 按量实例。节点池允许 0 到 1 台，关闭 ACK 的自动伸缩，由常驻业务节点上的 `content` Worker 协调 `desired_size`。音频或文档任务持久化后即可触发扩容。常驻 Worker 每次协调结束后约 2 秒发起下一轮，首次转写投递也会主动触发协调。两个服务独立探测就绪，已就绪的服务可以先接单。两边排队、在途和待确认结果均为空后开始计时，默认连续 300 秒空闲才归零。节点池为零时，推理 Deployment 仍各保留一个副本，Pod 可处于 Pending。
 
 两份清单中的 `REPLACE_WITH_TEST_NODE_POOL_ID` 都替换为测试池的实际 ID。为该节点池模板配置 `huahuo.io/compute=cpu:NoSchedule` 污点，两份清单已声明对应容忍。启用前核对现有节点上的 Pod，将业务服务和存储依赖部署在常驻节点。FunASR 和 Docling 的 CPU request 分别为 4 核和 16 核，内存 request/limit 分别为 8/16 GiB 和 24/32 GiB。FunASR 使用 `CPU_WORKERS=auto`、每路四线程，Docling 预热六个解析进程、每进程四线程。 [FunASR 清单](funasr-cpu.yaml) · [Docling 清单](docling-cpu.yaml)
 

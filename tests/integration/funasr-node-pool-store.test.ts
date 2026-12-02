@@ -154,8 +154,12 @@ describe('FunASR node pool coordination', () => {
     const index = (await worker.query(`SELECT indexdef FROM pg_indexes WHERE schemaname='public'
       AND indexname='funasr_jobs_ack_pool_unfinished'`)).rows[0];
     expect(index?.indexdef).toContain('(ack_pool_key) WHERE (finished_at IS NULL)');
+    const pending = (await worker.query(`SELECT indexdef FROM pg_indexes WHERE schemaname='public'
+      AND indexname='tasks_pending_document_node'`)).rows[0];
+    expect(pending?.indexdef).toContain('(pending_document_node_id) WHERE');
+    expect(pending?.indexdef).toContain('cancel_requested_at IS NULL');
     const foreignKeys = (await worker.query(`SELECT conname FROM pg_constraint WHERE contype='f'
-      AND conrelid IN ('public.funasr_ack_node_pools'::regclass, 'public.funasr_jobs'::regclass)`)).rows;
+      AND conrelid IN ('public.funasr_ack_node_pools'::regclass, 'public.funasr_jobs'::regclass, 'public.tasks'::regclass)`)).rows;
     expect(foreignKeys).toEqual([]);
   });
 });

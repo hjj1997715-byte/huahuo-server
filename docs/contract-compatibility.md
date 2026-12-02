@@ -1,5 +1,44 @@
 # Server 契约与阶段记录
 
+## 首页轮播图（2026-11-30）
+
+登录后请求 `GET /api/v1/home/banners`，无请求参数。沿用宿主入口鉴权与标准 JSON 响应，成功返回 HTTP 200。客户端按 `data.items` 的顺序展示，空数组时隐藏轮播位。每项含四个必填字段。
+
+```json
+{
+  "success": true,
+  "data": {
+    "items": [
+      {
+        "img_url": "https://cdn.example.com/home/dubai.jpg",
+        "title": "写一段独白",
+        "url": "huahuoai://dubai?title=123&subtitle=456",
+        "type": "scheme"
+      }
+    ]
+  },
+  "traceId": "4a243964-595b-4d16-a373-0424d4bed6c4"
+}
+```
+
+`img_url` 为 HTTPS 图片地址，`title` 为卡片标题。`type=scheme` 时，App 将 `url` 交给已注册的内部路由。`type=h5` 时，App 打开 `url` 指向的 HTTPS 网页。客户端可跳过暂未支持的类型。身份缺失或会话失效返回 401。 [路由](../src/modules/home-banners/routes.ts) · [App 源码参照](app-reference.md#首页轮播图2026-11-30)
+
+运营从本地上传的图片使用私有 OSS 对象。每次取列表时，`img_url` 提供有效期一小时的 HTTPS 签名链接。客户端使用完整 URL 加载图片，过期后重新获取列表。手工配置的 HTTPS 地址原样返回。
+
+## v0.2.0 录音卡（2026-11-27，绑定契约更新于 2026-12-01）
+
+App 在“添加新设备”连接蓝牙前调用 `GET /api/v1/recorder-bindings/status?deviceId={SN}`，成功响应的 `data` 仅含布尔值 `isBound`。本人或他人持有该 SN 的有效绑定均为 true，解绑后为 false。
+
+登录后新建绑定提交 `deviceId`（SN）、`bindingCode` 和 `transferMode`。本人重连可只传 SN，补录或更新码使用同一 POST。其他账号占用时返回 409。绑定响应的 `bindingCode` 和 `modelCode` 都允许为 null。 [绑定接口](https://app.apifox.com/project/8965877/apis/api-542192095)
+
+设备详情页直接使用当前账号的设备列表项。单卡刷新使用 `GET /api/v1/recorder-bindings?deviceId={SN}`，从 `data.items` 读取有效绑定，空数组表示当前账号未绑定该卡。改名、修改设置和解绑继续使用绑定 ID。
+
+卡内文件同步使用 `GET /api/v1/recorder-recordings?deviceId={SN}` 一次获取本人在该卡的全部录音键，覆盖软删。App 按原始 `recordingKey` 本地匹配，替代逐批提交录音键的 POST。申请上传凭证与 `POST /api/v1/recorder-recordings` 入库均提交同一 `deviceId` 和 `recordingKey`。校验当前账号与 SN 的有效绑定后，后端使用内部绑定 ID 使解绑前发放的回执失效。原音入库接收可选的正整数毫秒 `durationMs`，全量清单对未知时长返回 `null`。清单的 `sizeBytes` 为原文件字节数，来自 `resources.size_bytes`；缺少原文件或引用时为 `null`。清单另返回可空的 `recordedAt`，按录音标识中的设备时间格式化为 `YYYY-MM-DD HH:mm:ss`，供 App 直接展示。上传凭证支持关联录音卡，资产列表可按绑定筛选，详情可在转写失败时播放原音。 [接口与验收记录](acceptance/recorder-v020.md)
+
+## 创作页链接导入（2026-11-27）
+
+原 POST /api/v1/link-extractions 成功响应改为 HTTP 202，新增 GET /api/v1/link-extractions/{taskId}。发布需协同客户端切换。 [验收记录](acceptance/link-extraction.md)
+
 ## 当前资产契约
 
 Server 使用 `ContentAsset` 表达用户可以管理的资产，中文显示为「资产」。PostgreSQL 主表为 `content_assets`，归属字段为 `user_id`，标识字段为 `content_asset_id`。正文、原文件、文件夹和标签按关系挂到资产。上传原文件使用 `Resource` 和 `resourceId`。 [资产与搜索术语](content-assets.md)
@@ -390,7 +429,11 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 | `GET/POST /content-assets/{contentAssetId}/relations` | 读取或创建资产间的显式关系，创建使用 `targetContentAssetId`。 |
 | `DELETE /content-asset-relations/{relationId}` | 按关系 ETag 删除显式关系。 |
 
+仅详情 GET 的 `data.parts` 返回数组。每项含 `part`、`title`、`partRevisionId`、`contentMarkdown`、`contentSha256`，客户端按 `part` 查找原文。隔离 PostgreSQL/Redis 的 HTTP 回归覆盖了历史缺行占位、签名图片正文的哈希、音频原文与校对后全文。Apifox 已回读核对成功响应结构及创作、音频两份完整示例。[详情契约](content-assets.md#统一资产详情) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
+
 创建、列表、详情和搜索统一使用 `assetKind` 的五个值 `creative`（自由创作）、`image`（图片）、`audio`（音频）、`file`（文件）、`link`（链接）。列表在 `data.items[]` 的每一项返回，详情在 `data` 返回。创建时优先使用显式 `assetKind`，缺省时从 `sourceKind` 推断。带来源网址的导入文件仍为 `file`。搜索可通过 `assetKinds` 按一个或多个类型筛选，最多五项。 [资产路由](../src/modules/content-assets/routes.ts)
+
+`GET /api/v1/content-assets` 支持单选（`?assetKind=image`）和多选（`?assetKind=image&assetKind=audio`）。多选最多传五项，返回匹配任一所选类型的资产，省略时查询全部类型。每页（包括空页）的 `data.assetKinds` 均返回完整枚举 `["audio","image","file","creative","link"]`。翻页须保持相同类型集合，顺序和重复值不影响游标。切换集合时省略游标重新查询。已有单选及无筛选游标继续适用。非法类型或游标与筛选条件不匹配返回 400。App 当前的 `CDContentAssetRepository.list` 仅传可选游标，继续读取全部类型。2026-11-27 已通过隔离 PostgreSQL 和 Redis 的 15 项资产分页集成测试，并回读确认 [Apifox 资产列表](https://app.apifox.com/project/8965877/apis/api-539018656) 的查询参数。
 
 资产列表在 `data.items[]` 的每项返回 `contentStatus`，资产详情在 `data` 返回。该字段由服务端维护，取值为 `draft`、`processing`、`ready`、`failed`。前端可结合 `assetKind` 和 `contentStatus` 选择对应的内容和状态展示。 [资产内容状态](content-assets.md#资产内容状态)
 

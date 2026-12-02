@@ -1,9 +1,12 @@
+import type { LinkExtractionJobs } from '../content-assets/link-import.js';
+import { RecordingOutlineJobs, failRecordingOutlineRun } from '../funasr/recording-outline.js';
+import { recordingOutlineKind } from '../funasr/recording-status.js';
 import type { TextIngestionJobs } from '../text-ingestion/jobs.js';
 import type pg from 'pg';
 import type { StorageJobs } from '../storage/jobs.js';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type TaskRow, hash, event, enqueueIntent, retryDelay,parserRequestId,funAsrTaskKind,isFunAsrTask } from './model.js';
+import { type TaskRow, hash, event, enqueueIntent, retryDelay,linkExtractionKind,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask } from './model.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import { UnavailableTagExtractor, extractBoundedTags, validateTagLabels, type TagExtractor } from '../content-assets/tag-extractor.js';
@@ -27,6 +30,8 @@ export class TaskEngine {
   readonly nodeJobs?: ProcessingNodeJobs,
   readonly metrics?: TaskMetrics,
   readonly asr?: ExternalTaskExecutor,
+  readonly recordingOutline: Pick<RecordingOutlineJobs,'execute'> = new RecordingOutlineJobs(pool),
+  readonly linkJobs?: LinkExtractionJobs,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
@@ -68,7 +73,10 @@ export class TaskEngine {
   const retry=retryable&&t.attempt_no-t.resume_count<t.max_attempts&&t.external_state==='none',delay=retryDelay(t.attempt_no-t.resume_count);
   const state=t.external_state!=='none'?'reconciling':retry?'retry_scheduled':'failed';
   await tx.query("UPDATE task_attempts SET state='failed',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt,code]);
-  if(state==='failed')await finalizeUnsuccessfulTaskTx(tx,t,{state,errorCode:code,retryable});
+  if(state==='failed'){
+   if(t.kind===recordingOutlineKind||t.kind===linkOutlineKind)await failRecordingOutlineRun(tx,t.id,code);
+   await finalizeUnsuccessfulTaskTx(tx,t,{state,errorCode:code,retryable});
+  }
   else{
    await tx.query("UPDATE tasks SET state=$2,error_code=$3,retryable=$4,lease_until=NULL,lease_owner=NULL,version=version+1,available_at=now()+$5*interval '1 millisecond' WHERE id=$1",[t.id,state,code,retryable,delay]);
    if(retry)await enqueueIntent(tx,t.id,delay);await event(tx,t.id);
@@ -107,9 +115,17 @@ export class TaskEngine {
   try{const result=await this.executeOwned(a);a.stepOutcome??='stale';return result;}catch(error){if(error instanceof ParserExecutionDeferred)return this.defer(a,error.delayMs);throw error;}
  }
  private async executeOwned(a:Attempt){
+  if(a.task.kind===linkExtractionKind){
+   if (!this.linkJobs) throw new Error('LINK_WORKER_NOT_CONFIGURED');
+   return this.linkJobs.execute(a,this);
+  }
   if(a.task.kind===funAsrTaskKind){
    if(!this.asr)throw new Error('FUNASR_WORKER_NOT_CONFIGURED');
    return this.asr.execute(a);
+  }
+  if(a.task.kind===recordingOutlineKind||a.task.kind===linkOutlineKind){
+   const result=await this.recordingOutline.execute(a);
+   return this.finish(a,result.digest,result.bytes,result.apply);
   }
   if(a.task.kind==='processing.node-start'&&this.nodeJobs){const result=await this.nodeJobs.execute(a);return this.finish(a,result.digest,result.bytes);}
   if(a.task.kind==='text.ingest'&&this.textIngestion){const result=await this.textIngestion.execute(a);return this.finish(a,result.digest,result.bytes);}

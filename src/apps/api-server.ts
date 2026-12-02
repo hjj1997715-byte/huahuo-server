@@ -27,12 +27,19 @@ import { registerInternalRoutes } from '../http/internal-routes.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
 import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
+import { HomeBanners } from '../modules/home-banners/service.js';
+import { registerHomeBannerRoutes } from '../modules/home-banners/routes.js';
 import { BearerCache } from '../modules/identity/bearer-cache.js';
 import { PgEvents } from '../lib/pg-events.js';
 import { FunAsrStore, transcriptionQueue } from '../modules/funasr/store.js';
 import { registerFunAsrTranscripts } from '../modules/funasr/transcript-routes.js';
 import { FunAsrTranscripts } from '../modules/funasr/transcript.js';
-export async function buildApiServer(options: BuildOptions & IdentityOptions & { ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'> }) {
+import { registerRecorderBindingRoutes } from '../modules/recorder-bindings/routes.js';
+import { RecorderBindingService } from '../modules/recorder-bindings/service.js';
+import { RecordingProcessing, registerRecordingProcessing } from '../modules/funasr/recording-processing.js';
+export async function buildApiServer(options: BuildOptions & IdentityOptions & {
+ ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
+}) {
  if(options.config.role!=='api-server')throw new Error('INVALID_API_ROLE');
  const dependencies=options.dependencies??createDependencies(options.config);
  const pool=dependencies.pool??poolFor(options.config);
@@ -79,11 +86,14 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  });
  app.addHook('onClose',async()=>{await ragQuery.close();});
  const funAsr=options.config.funAsr?.role==='api-server'?options.config.funAsr:undefined;
- const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,
-  funAsr ? transcriptionQueue(funAsr.taskCredits,billing) : undefined);
+ const transcription=funAsr ? transcriptionQueue(funAsr.taskCredits,billing) : undefined;
+ const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription);
+ registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
+ registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription));
  registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets), secret: funAsr.callbackSecret } } : {})});
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool), new AiTemplateAgentClient(options.config.agentBaseUrl));
+ registerHomeBannerRoutes(app, new HomeBanners(pool, options.config.storageAliyunOss));
  registerContentAssetRoutes(app,assets,storageService);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims),storageService.storage,ragQuery);

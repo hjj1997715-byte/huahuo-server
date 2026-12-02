@@ -1,3 +1,11 @@
+## v0.2.0 录音卡（2026-11-27）
+
+录音卡首绑按登录账号和 SN 查询归属，绑定码由 App 提交。后台纲要使用 Worker 专用服务凭据，真实纲要提供方仍需联调身份和幂等行为。 [接口与验收记录](acceptance/recorder-v020.md)
+
+## 创作页链接导入（2026-11-27）
+
+Worker 使用 JustOneAPI 适配器。供应商字段以替身验证，直播回放需授权样本确认。音频资产已有 FunASR 工作流；链接视频缺少转码服务。 [验收记录](acceptance/link-extraction.md)
+
 ## FunASR 算力适配器（2026-11-25，本地候选）
 
 算力可选 ACS 单卡分批申请或固定 GPU HTTP 端点。Node01 使用此前的 `gpu-standard` 发布提交首批三个 ACS Job，由 A10 胜出，验证私网直连、GPU 转写、查询、ACK 和清理。P07 的 Server 队列、签名回调和查询兜底已用隔离 PG、Redis 和 FunASR HTTP 替身验证，真实跨集群业务回调仍待验证。 [Node01 实机验收](runbooks/funasr-compute.md#node01-实机验证2026-11-25)

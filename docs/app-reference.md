@@ -6,6 +6,18 @@ Server 继续使用现有资产创建、详情和任务查询接口。通过隔�
 
 SenseVoiceSmall CPU 2.0 工作流沿用同一套客户端请求和状态。现有 App checkout 未读取 Pod 容量或调用 FunASR，动态配额、提交重放和一次回调后的查询兜底由 Server 处理。
 
+## 首页轮播图（2026-11-30）
+
+只读核对同级 App 提交 `3f7b663`。首页的 `lib/features/home/presentation/cd_home_page.dart` 已调用独白路由。`lib/navigation/cd_app_scheme_router.dart` 注册 `dubai`，`lib/core/routing/cd_scheme_router.dart` 解析单值查询参数并传给目标页。独白页目前接收参数，尚未用 `title`、`subtitle` 绘制文案。首页轮播组件、列表拉取和 H5 点击交互由客户端接入。 [客户端接口](contract-compatibility.md#首页轮播图2026-11-30)
+
+## v0.2.0 录音卡（2026-11-27）
+
+本轮只读核对 App 提交 `3f7b663`。`lib/features/home/data/cd_content_asset_repository.dart` 以 `recording` 创建普通录音，`pigeons/cd_recording/cd_external_recording_api.dart` 定义本地音频拼接。录音卡云端入库另用专属接口。本次只读核对的 App 代码尚未调用录音卡绑定状态路由，添加设备前的蓝牙判断待 App 接入。该工作树的 `lib` 中也未发现旧批量路由的引用，通用上传实际使用 `lib/core/uploads/cd_upload_service.dart` 的文件名、MIME 和大小。录音卡三个接口改为传 `deviceId`，本地文件匹配和解绑清理队列待 App 联调。 [接口与验收记录](acceptance/recorder-v020.md)
+
+## 创作页链接导入（2026-11-27）
+
+已核对 App 的 CDContentAssetRepository.importLink，目前仍直接读取同步返回的资产 ID 和标题。后端原 POST 已改为 202，客户端需按 taskId 查询结果。 [验收记录](acceptance/link-extraction.md)
+
 ## FunASR 录音转写只读核对（2026-11-25）
 
 核对 App 提交 `fe6a02c12794029dba620ab7ffd85b1f464e4de8`，工作区干净。App 在 `lib/features/inspiration/presentation/record_inspiration_sheet.dart` 向本地灵感存储交付 `audioPath`，`lib/features/inspiration/data/inspiration_store.dart` 将 M4A 文件复制到本地目录。共享上传组件可从上传完成响应读取 `resourceId`，当前 App 源码尚未将该录音传入 Server 的资产创建接口，也未订阅服务端转写状态。文字听写继续由 `InspirationDictation` 使用系统 `SpeechToText`。

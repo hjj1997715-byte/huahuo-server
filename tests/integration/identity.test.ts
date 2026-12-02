@@ -21,7 +21,7 @@ if(!migrationUrl||!/^huahuo_test_[a-z0-9_]+$/.test(new URL(migrationUrl).pathnam
 const secret='test-app-secret-'.repeat(4),adminSecret='test-admin-secret-'.repeat(4);
 const common={...process.env,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:secret,ADMIN_SESSION_SECRET:adminSecret,APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001'};
 const apiConfig=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,HUAHUO_STUDIO_AUTH_ENABLED:'true'});
-const adminConfig=loadConfig('admin',{...common,DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL});
+const adminConfig=loadConfig('admin',{...common,APP_ENV:'development',ADMIN_LAN_HOST:'192.168.1.5',DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL});
 const root=poolFor(loadConfig('migrate',{DATABASE_URL:migrationUrl}));
 const adminPool=poolFor(adminConfig);
 let api:FastifyInstance,admin:FastifyInstance;
@@ -444,6 +444,18 @@ describe('independent admin identity, CSRF and RBAC',()=>{
   expect((await send(admin,'/admin/api/v1/logout',undefined,{...h,origin:'https://evil.invalid'})).statusCode).toBe(403);
   expect((await send(admin,'/admin/api/v1/logout',undefined,h)).statusCode).toBe(200);
   expect((await send(admin,'/admin/api/v1/me',undefined,{cookie:h.cookie},'GET')).statusCode).toBe(401);
+ });
+ it('accepts the configured LAN origin for login and CSRF-protected logout', async () => {
+  const origin = 'http://192.168.1.5:3001';
+  const payload = { username: 'p02admin', password };
+  for (const other of ['http://192.168.1.6:3001', 'http://192.168.1.5:3002']) {
+    expect((await send(admin, '/admin/api/v1/login', payload, { origin: other })).statusCode).toBe(403);
+  }
+  const login = await send(admin, '/admin/api/v1/login', payload, { origin });
+  expect(login.statusCode).toBe(200);
+  const headers = { ...adminHeaders(login), origin };
+  expect((await send(admin, '/admin/api/v1/logout', undefined, { cookie: headers.cookie, origin })).statusCode).toBe(403);
+  expect((await send(admin, '/admin/api/v1/logout', undefined, headers)).statusCode).toBe(200);
  });
  it('operator cannot revoke; superadmin/CLI revoke with append-only audit',async()=>{
   const operatorId=randomUUID();await root.query("INSERT INTO admin_users(id,username,password_hash,role) VALUES($1,'operator',$2,'operator')",[operatorId,await hashPassword(password)]);

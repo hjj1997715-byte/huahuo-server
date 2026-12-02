@@ -92,6 +92,9 @@ export class AliyunOssStorageAdapter implements StoragePort {
   async remove(key:string,version?:string):Promise<void>{const versionId=ossVersion(version);await this.client.delete(objectKey(this.config.keyPrefix,key),{...(versionId?{versionId}:{}),timeout:this.controlTimeoutMs});}
   async deleteMulti(keys:string[]):Promise<void>{if(keys.length===0)return;for(let i=0;i<keys.length;i+=1000)await this.client.deleteMulti(keys.slice(i,i+1000).map(key=>objectKey(this.config.keyPrefix,key)),{quiet:true});}
   async removeMany(keys:string[]):Promise<void>{await this.deleteMulti(keys);}
+  objectUrl(key: string): string {
+    return this.signer.generateObjectUrl(objectKey(this.config.keyPrefix, key));
+  }
   /** Only the Server can initiate or publish an upload. The client receives a part-1 PUT capability. */
   async beginUpload(key:string,contentType:string,uploadSessionId:string):Promise<string>{
     uploadContentType(contentType);

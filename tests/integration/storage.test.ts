@@ -1,3 +1,4 @@
+import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { access, rm } from 'node:fs/promises';
@@ -108,6 +109,187 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await root.query('UPDATE runtime_configuration SET "values"=\'{}\',revision=revision+1');
     await Promise.all([pool.end(), root.end(), worker.end()]);
     await rm(directory, { recursive: true, force: true }); vi.restoreAllMocks();
+  });
+
+  it('archives one asset per recorder source, preserves deletion and fences old upload receipts', async () => {
+    const user = await fixture(), stranger = await fixture();
+    const assets = new ContentAssetService(pool, config.appTokenSecret!, config, undefined, claims);
+    const deviceId = 'SN.' + randomUUID();
+    const bind = async (userId = user.userId) => {
+      const id = randomUUID();
+      await root.query(`INSERT INTO recorder_bindings(binding_id,user_id,device_id,model_code,generation_mode,transfer_mode)
+        VALUES($1,$2,$3,'fixture','manual','manual')`, [id,userId,deviceId]);
+      return id;
+    };
+    const bindingId = await bind();
+    const recordingKey = ' 001:甲/乙. ';
+    const info = {fileName:'测试.m4a',mimeType:'audio/mp4',sizeBytes:BigInt(bytes.length),deviceId,recordingKey};
+    const upload = await storage.createUpload(user.scope,info,randomUUID());
+    await expect(storage.createUpload(stranger.scope,info,randomUUID())).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
+    await adapter.uploadPart(upload.uploadUrl,bytes);
+    await storage.complete(user.scope,upload.uploadId,randomUUID());
+    const input = {uploadId:upload.uploadId,recordingKey,durationMs:83500};
+    expect(await assets.listRecordings(user.scope, deviceId)).toEqual({items: []});
+    await expect(assets.archiveRecording(user.scope,deviceId,{...input,recordingKey:'other'},randomUUID()))
+      .rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
+    await expect(claim(user,upload.uploadId)).rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
+    await expect(assets.createContentAsset(user.scope,{sourceKind:'recorder_card',assetKind:'audio',title:'forged',parts:{raw:''}},randomUUID()))
+      .rejects.toMatchObject({code:'CONTENT_ASSET_SOURCE_RESERVED'});
+    const originalRequestKey = randomUUID();
+    const [first,second] = await Promise.all([originalRequestKey, randomUUID()]
+      .map(key => assets.archiveRecording(user.scope,deviceId,input,key)));
+    expect(first).toMatchObject({status:'synced',resourceId:upload.uploadId,processing:{stage:'pending'}});
+    expect(second).toEqual(first);
+    expect(await uploads.get(upload.uploadId)).toBeUndefined();
+    expect(await assets.archiveRecording(user.scope,deviceId,input,originalRequestKey)).toEqual(first);
+    expect(await databaseCounts(user.userId)).toMatchObject({resources:1,reservations:1,tasks:0});
+    expect((await root.query('SELECT size_bytes::text, meta FROM resources WHERE resource_id=$1', [upload.uploadId])).rows[0])
+      .toEqual({size_bytes: String(bytes.byteLength), meta: {durationMs: 83500}});
+    await expect(root.query("UPDATE resources SET meta='[]'::jsonb WHERE resource_id=$1", [upload.uploadId]))
+      .rejects.toMatchObject({code: '23514', constraint: 'resources_meta_object'});
+    await expect(root.query('UPDATE resources SET meta=NULL WHERE resource_id=$1', [upload.uploadId]))
+      .rejects.toMatchObject({code: '23502'});
+    await assets.archiveRecording(user.scope,deviceId,{...input,durationMs:1},randomUUID());
+    const synced = {recordingKey, recordedAt: null, status: 'synced', durationMs: 83500, sizeBytes: bytes.byteLength};
+    expect(await assets.listRecordings(user.scope, deviceId)).toEqual({items: [synced]});
+    const id = first!.contentAssetId!;
+    const page = await assets.listContentAssets(user.scope,undefined,undefined,bindingId);
+    expect(page.items).toMatchObject([{contentAssetId:id,title:'测试.m4a',processing:{stage:'pending'}}]);
+    const detail = await assets.getContentAsset(user.scope,id);
+    expect(detail).toMatchObject({assetKind:'audio',processing:{stage:'pending'}});
+    await assets.deleteContentAsset(user.scope,id,detail.etag,randomUUID());
+    const tombstone = {...synced, status: 'deleted'};
+    expect(await assets.listRecordings(user.scope,deviceId)).toEqual({items: [tombstone]});
+    expect(await assets.archiveRecording(user.scope,deviceId,input,randomUUID())).toMatchObject({status:'deleted',contentAssetId:id});
+    const duplicate = await storage.createUpload(user.scope,info,randomUUID());
+    await adapter.uploadPart(duplicate.uploadUrl,bytes);
+    await storage.complete(user.scope,duplicate.uploadId,randomUUID());
+    const tokenKey = randomUUID();
+    const late = await storage.createUpload(user.scope,{...info,recordingKey:'late'},tokenKey);
+    await adapter.uploadPart(late.uploadUrl,bytes);
+    await storage.complete(user.scope,late.uploadId,randomUUID());
+    await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1',[bindingId]);
+    await expect(storage.playback(user.scope,late.uploadId)).rejects.toMatchObject({code:'RESOURCE_NOT_FOUND'});
+    await expect(storage.recover(user.scope,late.uploadId)).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
+    await expect(assets.archiveRecording(user.scope,deviceId,input,randomUUID())).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
+    await expect(assets.listRecordings(user.scope,deviceId)).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
+    const next = await bind();
+    expect(next).not.toBe(bindingId);
+    await expect(storage.createUpload(user.scope,{...info,recordingKey:'late'},tokenKey))
+      .rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+    await expect(storage.complete(user.scope,late.uploadId,randomUUID()))
+      .rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
+    await expect(assets.archiveRecording(user.scope,deviceId,{uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
+      .rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
+    await expect(assets.archiveRecording(user.scope,deviceId,{...input,uploadId:duplicate.uploadId},randomUUID()))
+      .rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
+    await expect(assets.archiveRecording(user.scope,deviceId,input,originalRequestKey))
+      .rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+    await expect(assets.archiveRecording(user.scope,deviceId,input,randomUUID()))
+      .rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+    const fresh = await storage.createUpload(user.scope,info,randomUUID());
+    expect(await uploads.get(fresh.uploadId)).toMatchObject({bindingId: next, recordingKey});
+    await adapter.uploadPart(fresh.uploadUrl,bytes);
+    await storage.complete(user.scope,fresh.uploadId,randomUUID());
+    expect(await assets.archiveRecording(user.scope,deviceId,{...input,uploadId:fresh.uploadId},randomUUID()))
+      .toMatchObject({status:'deleted',contentAssetId:id});
+    expect(await databaseCounts(user.userId)).toMatchObject({resources:1,reservations:1,tasks:0});
+    expect(await assets.listRecordings(user.scope,deviceId)).toEqual({items: [tombstone]});
+    await expect(assets.listRecordings(stranger.scope,deviceId)).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
+    const deleted = await assets.getContentAsset(user.scope,id);
+    await assets.deleteContentAsset(user.scope,id,deleted.etag,randomUUID(),true);
+    expect(await assets.listRecordings(user.scope,deviceId)).toEqual({items: [synced]});
+    expect((await storage.playback(user.scope,upload.uploadId)).resourceId).toBe(upload.uploadId);
+    await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1', [next]);
+    await bind(stranger.userId);
+    await expect(assets.archiveRecording(user.scope,deviceId,input,randomUUID()))
+      .rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
+    await expect(assets.archiveRecording(stranger.scope,deviceId,{uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
+      .rejects.toMatchObject({statusCode:404});
+    expect(await assets.listRecordings(stranger.scope,deviceId)).toEqual({items: []});
+    expect(await databaseCounts(stranger.userId)).toMatchObject({resources:0,reservations:0,tasks:0});
+  });
+
+  it('does not complete a recorder receipt if the card is unbound during OSS completion', async () => {
+    const user = await fixture(), bindingId = randomUUID(), deviceId = 'SN-' + randomUUID();
+    await root.query(`INSERT INTO recorder_bindings(binding_id,user_id,device_id,model_code,transfer_mode)
+      VALUES($1,$2,$3,'fixture','manual')`, [bindingId,user.userId,deviceId]);
+    const upload = await storage.createUpload(user.scope,{fileName:'offline.m4a',mimeType:'audio/mp4',sizeBytes:BigInt(bytes.length),
+      deviceId,recordingKey:'offline'},randomUUID());
+    await adapter.uploadPart(upload.uploadUrl,bytes);
+    const entered=deferred(), resume=deferred(), original=adapter.completeUpload.bind(adapter);
+    const complete=vi.spyOn(adapter,'completeUpload').mockImplementationOnce(async (...args)=>{
+      entered.resolve(); await resume.promise; await original(...args);
+    });
+    try {
+      const pending=storage.complete(user.scope,upload.uploadId,randomUUID());
+      await entered.promise;
+      await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1',[bindingId]);
+      resume.resolve();
+      await expect(pending).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
+      expect((await uploads.get(upload.uploadId))?.status).toBe('initiated');
+      expect(await databaseCounts(user.userId)).toMatchObject({resources:0,reservations:0});
+    } finally {resume.resolve();complete.mockRestore();}
+  });
+
+  it('serves persisted recording state through the app when automatic transcription is unavailable', async () => {
+    const user = await fixture();
+    const bindingId = randomUUID(), deviceId = '00SN+/' + randomUUID(), recordingKey = '20260916170047';
+    await root.query(`INSERT INTO recorder_bindings(binding_id,user_id,device_id,model_code,transfer_mode)
+      VALUES($1,$2,$3,'fixture','auto')`, [bindingId,user.userId,deviceId]);
+    const app = await buildApiServer({config: {...config,funAsr:undefined}});
+    const headers = fixtureScopeHeaders(user.bearer);
+    const base = '/api/v1/recorder-recordings';
+    const sign = vi.spyOn(AliyunOssStorageAdapter.prototype, 'signUploadPart').mockImplementation(adapter.signUploadPart.bind(adapter));
+    const begin = vi.spyOn(AliyunOssStorageAdapter.prototype, 'beginUpload').mockImplementation(adapter.beginUpload.bind(adapter));
+    try {
+      const post = (url: string, payload: object) => app.inject({method: 'POST', url, payload,
+        headers: {...headers, 'x-idempotency-key': randomUUID()}});
+      const file = {fileName: 'sample.m4a', mimeType: 'audio/mp4', sizeBytes: bytes.length};
+      const tokenPath = '/api/v1/media/upload-token';
+      for (const invalid of [{bindingId, recordingKey}, {deviceId, recordingKey, bindingId}, {deviceId}, {recordingKey},
+        {deviceId: 123, recordingKey}, {deviceId: true, recordingKey}]) {
+        expect((await post(tokenPath, {...file, ...invalid})).statusCode).toBe(400);
+      }
+      const signed = await post(tokenPath, {...file, deviceId, recordingKey});
+      expect(signed.statusCode, signed.body).toBe(200);
+      const upload = signed.json().data;
+      expect(await uploads.get(upload.uploadId)).toMatchObject({bindingId, recordingKey, userId: user.userId});
+      await adapter.uploadPart(upload.uploadUrl, bytes);
+      await storage.complete(user.scope, upload.uploadId, randomUUID());
+      for (const invalid of [{bindingId}, {deviceId, bindingId}, {deviceId: 123}, {deviceId: true}]) {
+        expect((await post(base, {uploadId: upload.uploadId, recordingKey, ...invalid})).statusCode).toBe(400);
+      }
+      for (const invalid of [0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, '83500', true, null]) {
+        const response = await app.inject({method:'POST',url:base,headers:{...headers,'x-idempotency-key':randomUUID()},
+          payload:{deviceId,uploadId:upload.uploadId,recordingKey,durationMs:invalid}});
+        expect(response.statusCode, JSON.stringify(invalid) + ': ' + response.body).toBe(400);
+      }
+      const confirmed = await app.inject({method:'POST',url:base,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{deviceId,uploadId:upload.uploadId,recordingKey}});
+      expect(confirmed.statusCode,confirmed.body).toBe(200);
+      expect(confirmed.json().data).toMatchObject({status:'synced',resourceId:upload.resourceId,processing:{
+        stage:'failed',failedStage:'transcription',errorCode:'RECORDING_TRANSCRIPTION_UNAVAILABLE',allowedActions:['retry'],
+      }});
+      const listed = await app.inject({method:'GET',url:base,query:{deviceId},headers});
+      expect(listed.statusCode,listed.body).toBe(200);
+      expect(listed.json().data).toEqual({items:[
+        {recordingKey, recordedAt: '2026-09-16 17:00:47', status: 'synced', durationMs: null, sizeBytes: bytes.byteLength},
+      ]});
+      expect((await root.query('SELECT meta FROM resources WHERE resource_id=$1', [upload.resourceId])).rows[0])
+        .toEqual({meta:{}});
+      const page = await app.inject({method:'GET',url:'/api/v1/content-assets?bindingId='+bindingId,headers});
+      expect(page.statusCode,page.body).toBe(200);
+      expect(page.json().data.items).toMatchObject([{contentAssetId:confirmed.json().data.contentAssetId,originalResourceId:upload.resourceId,processing:{stage:'failed'}}]);
+      const detail = await app.inject({method:'GET',url:'/api/v1/content-assets/'+confirmed.json().data.contentAssetId,headers});
+      expect(detail.statusCode,detail.body).toBe(200);
+      expect(detail.json().data.content.resources).toMatchObject([{resourceId:upload.resourceId,usage:'original',url:expect.any(String)}]);
+      const playback = await app.inject({method:'GET',url:'/api/v1/media/resources/'+upload.resourceId+'/playback',headers});
+      expect(playback.statusCode,playback.body).toBe(200);
+      expect(playback.json().data.resourceId).toBe(upload.resourceId);
+      const stranger = await fixture();
+      const denied = await app.inject({method:'GET',url:'/api/v1/media/resources/'+upload.resourceId+'/playback',headers:fixtureScopeHeaders(stranger.bearer)});
+      expect(denied.statusCode).toBe(404);
+    } finally {sign.mockRestore(); begin.mockRestore(); await app.close();}
   });
 
   it('keeps admission, progress recovery and completed receipts in Redis without business database writes', async () => {

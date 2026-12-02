@@ -18,7 +18,7 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 | 方法和路径 | 请求与结果 |
 | --- | --- |
 | `GET /api/v1/ai-template-scenes/:sceneKey/items` | 场景为 `content_asset_outline` 或 `editor_polish`。省略 `parentKey` 读取顶层目录。点击 `kind: "group"` 项时传其 `itemKey` 作为 `parentKey`。返回已发布目录的 `revision`、`title`、首屏建议展示数 `displayLimit`、当前目录项数 `totalCount` 和按配置排序的 `items`。每项包含 `itemKey`、`kind`、`title`、`description`、`icon` 和 `childCount`。 |
-| `POST /api/v1/ai-template-runs` | 传 `sceneKey`、`itemKey`、`input` 与 `X-Idempotency-Key`。可选的顶层 `variables` 为提示词提供变量值。纲要输入为 `{contentAssetId, sourceRevision}`，其中 `sourceRevision` 是资产 `parts.raw.partRevisionId`。润色输入为 `{text}`。 |
+| `POST /api/v1/ai-template-runs` | 传 `sceneKey`、`itemKey`、`input` 与 `X-Idempotency-Key`。可选的顶层 `variables` 为提示词提供变量值。纲要输入为 `{contentAssetId, sourceRevision}`。从资产详情 GET 的 `data.parts` 数组按 `part == "raw"` 找到原文，取其 `partRevisionId` 作为 `sourceRevision`。润色输入为 `{text}`。 |
 | `GET /api/v1/ai-template-runs/:runId` | 读取同一用户的运行状态或结果。进行中返回 202，成功返回 200，失败使用 Server 错误信封。 |
 | `GET /api/v1/content-assets/:contentAssetId/ai-outline-results` | 返回当前原文版本下每个已生成模板的最新成功记录，用于「已整理」。记录含 `itemKey`、`runId`、`templateVersion` 和生成时间。 |
 

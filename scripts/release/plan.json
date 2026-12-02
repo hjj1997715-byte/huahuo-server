@@ -15,7 +15,7 @@
     "verifySql": "scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "复用既有节点池行，追加文档就绪、容量和排队标记。现有任务与迁移账本原样保留。"
+      "reason": "复用既有节点池行，追加文档就绪、容量和排队标记。现有任务与迁移账本原样保留。权限验收分别核对迁移的显式列授权和各服务实际使用的数据库账号。"
     }
   },
   "configuration": {

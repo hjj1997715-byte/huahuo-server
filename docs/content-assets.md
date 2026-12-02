@@ -29,7 +29,9 @@
 | `link` | `sourceUrl` 为有效的 HTTP(S) 链接，并可附带已保存的正文。 |
 | `image` | 已保存的说明以及关联图片资源，也可返回外部图片的来源地址。 |
 
-`content.resources` 包含可用于展示的已关联资源。支持直读的存储返回签名 `url` 和 `expiresAt`，其余情况用 `resourceId` 标识资源。内嵌图片继续在 Markdown 中渲染。原有的 `parts`、`sourceRef` 和 `resourceRefs` 字段继续支持资产编辑和既有客户端。
+`content.resources` 包含可用于展示的已关联资源。支持直读的存储返回签名 `url` 和 `expiresAt`，其余情况用 `resourceId` 标识资源。内嵌图片继续在 Markdown 中渲染。
+
+详情 GET 的 `data.parts` 是按展示顺序返回的数组，目前依次为 `raw`（内容）、`outline`（纲要）、`germination`（深度洞察）。每项包含稳定标识 `part`、展示名 `title`、修订标识 `partRevisionId`、正文 `contentMarkdown` 和本次返回正文的 `contentSha256`。按 `part` 找指定项，新增 Markdown 部分可按标题和正文展示。空正文仍返回该项；缺少存储记录时，修订标识为 `absent-{contentAssetId}-{part}`。创建和编辑响应继续使用按部分标识取值的对象。App 共用的创建与详情解析器需要分别支持这两种形态。
 
 ## 原始音频附件
 

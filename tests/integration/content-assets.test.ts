@@ -1,3 +1,6 @@
+import { RecordingOutlineJobs, OutlineError } from '../../src/modules/funasr/recording-outline.js';
+import { LinkExtractionJobs } from '../../src/modules/content-assets/link-import.js';
+import {LinkError,LinkExtractor} from '../../src/lib/link-extraction/index.js';
 import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {buildApiServer} from '../../src/apps/api-server.js';
@@ -21,8 +24,120 @@ async function fixture(){
  return {userId,workspaceId,bearer,scope:{userId,sessionId,traceId:randomUUID()}};
 }
 async function makeContentAsset(u:Awaited<ReturnType<typeof fixture>>){return contentAssets.createContentAsset(u.scope,{title:'素材',parts:{raw:'正文 alpha'}},randomUUID());}
-async function jobFor(contentAssetId:string){return String((await root.query('SELECT task_id FROM content_jobs WHERE content_asset_id=$1',[contentAssetId])).rows[0].task_id);}
+async function jobFor(contentAssetId:string){return String((await root.query("SELECT task_id FROM content_jobs WHERE content_asset_id=$1 AND operation='tag_extract'",[contentAssetId])).rows[0].task_id);}
 describe('P06 personal contentAssets, revisions and search',()=>{beforeAll(()=>migrate(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl})));afterAll(async()=>{await Promise.all([pool.end(),root.end(),worker.end()]);});
+it('accepts once, returns the current asset and fences duplicate delivery and cross-user reads',async()=>{
+ const f=await fixture(), other=await fixture();
+ const raw='A ![](<https://cdn.example/cover>) B';
+ const resolve=vi.fn(async (_platform: unknown, url:string)=>{
+  if(url.endsWith('/paid')) throw new LinkError('LINK_PAID_CONTENT');
+  if(url.endsWith('/video')) return {title:'video',nodes:[{kind:'media' as const,id:'p1',format:'video' as const}]};
+  return {title:'article',nodes:[{kind:'markdown' as const,value:raw}]};
+ });
+ const jobs=new LinkExtractionJobs(new ContentAssetService(worker,'',{...cfg,tagExtractorProvider:'disabled'}),new LinkExtractor({resolve}));
+ const api=await buildApiServer({config:cfg});
+ const path='/api/v1/link-extractions', origin='https://mp.weixin.qq.com/s';
+ const headers=fixtureScopeHeaders(f.bearer);
+ const post=(url:string,key:string=randomUUID())=>api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':key},payload:{url}});
+ const get=(id:string,h=headers)=>api.inject({url:path+'/'+id,headers:h});
+ const run=async(id:string)=>{
+  const attempt=await engine.claim(id,randomUUID());
+  expect(attempt).toBeTruthy();
+  await jobs.execute(attempt!,engine);
+  expect(await engine.claim(id,randomUUID())).toBeNull();
+ };
+ try {
+  expect((await api.inject({method:'POST',url:path,payload:{url:origin}})).statusCode).toBe(401);
+  expect((await post('https://unknown.example')).statusCode).toBe(400);
+  const key=randomUUID(),[first,again]=await Promise.all([post(origin,key),post(origin,key)]);
+  expect(first.statusCode,first.body).toBe(202);
+  expect(again.json().data).toEqual(first.json().data);
+  const {taskId}=first.json().data;
+  expect((await get(taskId)).json().data).toEqual({taskId,state:'queued'});
+  expect((await post(origin+'/other',key)).statusCode).toBe(409);
+  expect((await get(taskId,fixtureScopeHeaders(other.bearer))).statusCode).toBe(404);
+  expect(resolve).not.toHaveBeenCalled();
+  for(const [suffix,code] of [['paid','LINK_PAID_CONTENT'],['video','LINK_ASR_UNAVAILABLE']]){
+   const id=(await post(origin+'/'+suffix)).json().data.taskId;
+   await run(id);
+   expect((await get(id)).json().data).toMatchObject({state:'failed',error:{code,retryable:false}});
+  }
+  await run(taskId);
+  const {result,state}=(await get(taskId)).json().data;
+  expect(state).toBe('succeeded');
+  expect(result).toMatchObject({markdown:raw,title:'article',platform:'wechat',contentType:'article'});
+  const tags=await contentAssets.contentAssetTags(f.scope,result.contentAssetId);
+  expect(tags.extraction).toBeNull();
+  const asset=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
+  expect(asset.parts.raw?.contentMarkdown).toBe(raw);
+  const edited=await contentAssets.updateContentAsset(f.scope,result.contentAssetId,{title:'新标题',parts:{raw:raw+' edited'}},asset.etag,randomUUID());
+  expect((await get(taskId)).json().data.result).toEqual({...result,title:'新标题',markdown:raw+' edited'});
+  expect((await get(taskId,fixtureScopeHeaders(other.bearer))).statusCode).toBe(404);
+  expect((await post(origin,key)).json().data).toEqual({taskId});
+  expect((await pool.query('SELECT count(*)::int n FROM content_assets WHERE user_id=$1',[f.userId])).rows[0].n).toBe(1);
+  await contentAssets.deleteContentAsset(f.scope,result.contentAssetId,edited.etag,randomUUID());
+  expect((await get(taskId)).statusCode).toBe(404);
+ } finally {await api.close();}
+});
+it.each(['default','custom','retry','edit','legacy'])('generates the link outline independently: %s',async mode=>{
+ const f=await fixture();
+ const assets=new ContentAssetService(worker,'',{...cfg,tagExtractorProvider:'disabled'});
+ const url='https://mp.weixin.qq.com/s/abc', raw='第一句。第二句。第三句。';
+ const resolve=vi.fn(async()=>({title:'文章',nodes:[{kind:'markdown' as const,value:raw}]}));
+ const extract=new LinkExtractionJobs(assets,new LinkExtractor({resolve}));
+ const api=await buildApiServer({config:cfg});
+ const headers=fixtureScopeHeaders(f.bearer), key=randomUUID(), instruction='请提取开头两句';
+ const path='/api/v1/link-extractions';
+ const post=(thoughts?:string)=>api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':key},payload:{url,thoughts}});
+ const get=async(id:string)=>(await api.inject({url:path+'/'+id,headers})).json().data;
+ const generate=vi.fn(async()=> '第一句。第二句。');
+ const executor=new RecordingOutlineJobs(worker,{generate},assets);
+ const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,executor,extract);
+ const claim=async(id:string)=>(await runner.claim(id,randomUUID()))!;
+ try {
+  const custom=mode==='custom'||mode==='retry';
+  const receipt=await post(custom?' '+instruction+' ':'  ');
+  expect(receipt.statusCode,receipt.body).toBe(202);
+  const {taskId}=receipt.json().data;
+  expect((await post(custom?instruction:undefined)).json().data.taskId).toBe(taskId);
+  expect((await post('其他要求')).statusCode).toBe(409);
+  expect((await post('测'.repeat(1001))).statusCode).toBe(400);
+  if(mode==='legacy') await root.query('UPDATE task_inputs SET body=$2 WHERE id=(SELECT input_id FROM tasks WHERE id=$1)',[taskId,f.scope.sessionId+'\n'+url]);
+  await runner.execute(await claim(taskId));
+  const {result}=await get(taskId);
+  expect(result.outline.state).toBe('queued');
+  expect(result.markdown).toBe(raw);
+  const outlineId=result.outline.taskId;
+  const attempt=await claim(outlineId);
+  if(mode==='retry'){
+   generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_OUTCOME_UNKNOWN',true));
+   await expect(runner.execute(attempt)).rejects.toMatchObject({code:'LINK_OUTLINE_OUTCOME_UNKNOWN'});
+   // Exhaust the automatic budget to exercise the same manual-retry route used by the client.
+   await root.query('UPDATE tasks SET max_attempts=attempt_no WHERE id=$1',[outlineId]);
+   await runner.fail(attempt,'LINK_OUTLINE_OUTCOME_UNKNOWN',true);
+   expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'failed',error:{retryable:true}}});
+   const retry=await api.inject({method:'POST',url:'/api/v1/tasks/'+outlineId+'/retry',headers:{...headers,'x-idempotency-key':randomUUID()},payload:{stage:'runtime'}});
+   expect(retry.statusCode,retry.body).toBe(200);
+   await runner.execute(await claim(outlineId));
+  }else if(mode==='edit'){
+   generate.mockImplementationOnce(async()=>{
+    const asset=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
+    await contentAssets.putContentAssetPart(f.scope,result.contentAssetId,'outline','用户已编辑',asset.etag,randomUUID());
+    return '旧的自动纲要';
+   });
+   await expect(runner.execute(attempt)).rejects.toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
+   await runner.fail(attempt,'AI_TEMPLATE_SOURCE_CHANGED',false);
+   expect((await contentAssets.getContentAsset(f.scope,result.contentAssetId)).parts.outline!.contentMarkdown).toBe('用户已编辑');
+   return;
+  }else await runner.execute(attempt);
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(generate).toHaveBeenCalledWith(outlineId,{text:raw,prompt:custom?expect.stringContaining(instruction):expect.stringContaining('按该类材料最合适的结构')},expect.any(AbortSignal));
+  expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'succeeded',markdown:'第一句。第二句。'}});
+  const saved=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
+  expect(saved.parts.outline!.contentMarkdown).toBe('第一句。第二句。');
+  expect((await root.query('SELECT source_revision FROM ai_template_runs WHERE id=$1',[outlineId])).rows[0].source_revision).toBe(saved.parts.raw!.partRevisionId);
+ }finally{await api.close();}
+});
 it('skips disabled automatic tags while preserving ContentAsset saves, content events, indexing and explicit request outcomes',async()=>{
  const u=await fixture(),settings:typeof cfg={...cfg,tagExtractorProvider:'disabled',kb:{...cfg.kb,contentAssetEnabled:true},rag:{...cfg.rag,providerMode:'mock'}};
  const service=new ContentAssetService(pool,cfg.appTokenSecret!,settings);

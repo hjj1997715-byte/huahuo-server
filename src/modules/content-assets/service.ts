@@ -1,3 +1,8 @@
+import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
+import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
+import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, recordingArchiveStatus, recordingSourceId } from '../recorder-sync/source.js';
+import { readRecordingProcessing, readRecordingProcessingBatch } from '../funasr/recording-status.js';
+import type { LinkExtractor } from '../../lib/link-extraction/index.js';
 import {inferAssetKind} from './asset-kind.js';
 import type { AssetKind } from '../../contracts/asset-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
@@ -17,6 +22,7 @@ import { EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { listContentAssetPage } from './content-asset-list.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { findAudioTranscript, readAudioTranscriptText } from '../funasr/transcript-data.js';
+export const ASSET_TAG_PAGE_SIZE = 20;
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const normalize=(v:string)=>v.trim().normalize('NFKC').toLocaleLowerCase();
 const etag=(id:string,version:number)=>`"content-asset-${id}-${version}"`;
@@ -44,6 +50,7 @@ export interface AudioTranscriptionInput {
  assetId: string;
  resourceId: string;
  rawRevisionId: string;
+ language?: 'auto';
 }
 export interface AudioTranscriptionQueue {
  enqueue(tx: pg.PoolClient, scope: Scope, input: AudioTranscriptionInput): Promise<void>;
@@ -80,8 +87,10 @@ function toFolderDto(folder: FolderRow, contentCursor: string) {
   contentCursor,
  };
 }
-const parts=['raw','outline','germination'] as const; type Part=typeof parts[number];
-function checkPart(part:string):asserts part is Part{if(!parts.includes(part as Part))throw new DomainError(400,'CONTENT_ASSET_PART_INVALID');}
+export const contentAssetPartTitles = { raw: '内容', outline: '纲要', germination: '深度洞察' } as const;
+type Part = keyof typeof contentAssetPartTitles;
+const parts = Object.keys(contentAssetPartTitles);
+function checkPart(part:string):asserts part is Part{if(!parts.includes(part))throw new DomainError(400,'CONTENT_ASSET_PART_INVALID');}
 function checkContentAssetParts(values:Record<string,string>,mode:'create'|'update'|'input'='update'):void{
  for(const [part,text] of Object.entries(values)){
   checkPart(part);const limit=mode==='input'?EDITABLE_MARKDOWN_MAX_CHARS:mode==='create'&&part!=='raw'?200000:500000;
@@ -91,10 +100,12 @@ function checkContentAssetParts(values:Record<string,string>,mode:'create'|'upda
    if(++chars>limit)throw new DomainError(400,'CONTENT_ASSET_CONTENT_TOO_LARGE');
  }
 }
+type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,string>;resourceRefs?:ContentAssetResourceRef[];assetKind?:AssetKind;sourceKind?:string;sourceId?:string;processingStatus?:'ready'};
+
 export class ContentAssetService {
  constructor(readonly pool:pg.Pool,readonly secret:string,readonly config?:AppConfig,private readonly ragQuery?:RagQueryService,
   private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue){}
- private async indexContentAsset(tx:pg.PoolClient,scope:Scope,contentAssetId:string){if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).schedule(tx,scope,contentAssetId);}
+ private async indexContentAsset(tx:pg.PoolClient,scope:Scope,contentAssetId:string){if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleOwned(tx,scope,contentAssetId);}
  // Serialize placements with folder tree changes. ContentAsset mutations may share the
  // fence so independent account/resource and contentAsset row locks retain their order.
  private async lockTree(tx:pg.PoolClient,userId:string,shared=false){await tx.query(`SELECT ${shared?'pg_advisory_xact_lock_shared':'pg_advisory_xact_lock'}(hashtextextended($1,0))`,[`asset-tree:${userId}`]);}
@@ -205,7 +216,76 @@ export class ContentAssetService {
   });
  }
 
- async listContentAssets(scope:Scope,cursor?:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return listContentAssetPage(tx,scope.userId,cursor);});}
+ async listAssetTags(scope: Scope, cursor?: string) {
+  return transaction(this.pool, async tx => {
+   await assertScope(tx, scope);
+   const { rows } = await tx.query<{tagId: string; displayName: string; normalizedName: string}>(
+    `SELECT tag_id AS "tagId", display_name AS "displayName", normalized_name AS "normalizedName"
+     FROM asset_tags WHERE user_id = $1 AND normalized_name > $2
+     ORDER BY normalized_name LIMIT $3`,
+    [scope.userId, cursor ?? '', ASSET_TAG_PAGE_SIZE + 1],
+   );
+   const items = rows.slice(0, ASSET_TAG_PAGE_SIZE);
+   return { items, nextCursor: rows.length > ASSET_TAG_PAGE_SIZE ? items[ASSET_TAG_PAGE_SIZE - 1]!.normalizedName : null };
+  });
+ }
+ async listContentAssets(scope:Scope,cursor?:string,selectedKinds?:AssetKind[],bindingId?:string){
+  return transaction(this.pool,async tx=>{
+   await assertScope(tx,scope);
+   const binding=bindingId ? await requireActiveRecorderBinding(tx,scope.userId,bindingId) : undefined;
+   const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding);
+   const recorderIds=page.items.filter(item=>item.sourceKind===RECORDER_SOURCE_KIND).map(item=>item.contentAssetId);
+   if(!recorderIds.length)return page;
+   const states=await readRecordingProcessingBatch(tx,scope.userId,recorderIds);
+   return {...page,items:page.items.map(item=>({...item,processing:states.get(item.contentAssetId)}))};
+  });
+ }
+ async listRecordings(scope: Scope, deviceId: string) {
+  return transaction(this.pool,async tx=>{
+   await assertScope(tx,scope);
+   const binding=await requireActiveRecorderByDevice(tx, scope.userId, deviceId);
+   return {items: await listArchivedRecordings(tx, scope.userId, binding.deviceId)};
+  });
+ }
+ async archiveRecording(scope:Scope,deviceId:string,input:{uploadId:string;recordingKey:string;title?:string;durationMs?:number},key:string){
+  assertRecordingDuration(input.durationMs);
+  return transaction(this.pool,async tx=>{
+   await assertScope(tx,scope);
+   const binding=await requireActiveRecorderByDevice(tx, scope.userId, deviceId);
+   const sourceId=recordingSourceId(binding.deviceId,input.recordingKey);
+   await this.lockTree(tx,scope.userId,true);
+   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify(['recorder-source',scope.userId,sourceId])]);
+   const lookup = () => recordingArchiveStatus(tx, scope.userId, sourceId, input.recordingKey);
+   const uploadId = input.uploadId.toLowerCase();
+   const receiptScope = {bindingId: binding.bindingId, recordingKey: input.recordingKey};
+   const confirmUpload = async () => {
+    if (!this.resourceClaims) throw new DomainError(503, 'RECORDING_UPLOAD_UNAVAILABLE');
+    const saved = await lookup();
+    if (saved.contentAssetId) {
+     // Another upload already created this asset. A new receipt still has to belong to this binding.
+     await this.resourceClaims.requireCompletedUpload(scope, uploadId, receiptScope);
+     return saved.contentAssetId;
+    }
+    if (binding.generationMode === 'auto' && binding.transcriptionLanguage !== 'auto') {
+     throw new DomainError(409, 'RECORDING_LANGUAGE_UNSUPPORTED');
+    }
+    await this.resourceClaims.ensure(tx, scope, undefined, [uploadId], {...receiptScope, durationMs: input.durationMs});
+    const original=await tx.query<{file_name:string}>('SELECT file_name FROM resources WHERE resource_id=$1 AND user_id=$2',[uploadId,scope.userId]);
+    const asset=await this.createAssetInTransaction(tx,scope,{
+     title:input.title??original.rows[0]!.file_name,assetKind:'audio',sourceKind:RECORDER_SOURCE_KIND,sourceId,
+     resourceRefs:[{resourceId:uploadId,usage:'original'}],parts:{raw:''},
+    },undefined,binding.generationMode);
+    return asset.contentAssetId;
+   };
+   // A claimed Redis receipt is removed. Remember which binding confirmed the upload for the retry window,
+   // including retries with a fresh request key. Rebinding changes both idempotency fingerprints.
+   await idempotent(tx, this.secret, scope.userId, 'recorder.archive', key, {bindingId: binding.bindingId, ...input}, () =>
+    idempotent(tx, this.secret, scope.userId, 'recorder.confirm-upload', uploadId, receiptScope, confirmUpload));
+   const current=await lookup();
+   const processing=current.status==='synced' && current.contentAssetId ? await readRecordingProcessing(tx,scope.userId,current.contentAssetId) : undefined;
+   return {...current,processing};
+  });
+ }
  async getContentAsset(scope: Scope, id: string, revisionId?: string) {
   return transaction(this.pool, async tx => {
    await assertScope(tx, scope);
@@ -223,6 +303,7 @@ export class ContentAssetService {
     ...await this.contentAssetDto(tx, scope, id, contentAsset),
     assetKind: contentAsset.asset_kind,
     contentStatus: contentAsset.processing_status,
+    ...(contentAsset.source_kind===RECORDER_SOURCE_KIND && contentAsset.state==='active' ? {processing:await readRecordingProcessing(tx,scope.userId,id)} : {}),
     audioTranscript,
    };
   });
@@ -259,7 +340,7 @@ export class ContentAssetService {
   if(!asset)throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
   const tags=await tx.query(`SELECT t.tag_id,t.display_name,t.normalized_name,membership.source FROM content_asset_tags membership JOIN asset_tags t ON t.tag_id=membership.tag_id AND t.user_id=$2 WHERE membership.content_asset_id=$1 ORDER BY t.normalized_name,t.tag_id`,[contentAssetId,scope.userId]);
   const suggestions=await tx.query(`SELECT suggestion_id,content_asset_revision_id,labels,provider,status,created_at FROM content_asset_tag_suggestions WHERE content_asset_id=$1 AND user_id=$2 AND status='pending' AND content_asset_revision_id=$3 AND expected_tag_set_version=$4 ORDER BY created_at DESC LIMIT 10`,[contentAssetId,scope.userId,asset.content_asset_revision_id,asset.tag_set_version]);
-  const job=(await tx.query(`SELECT c.task_id,c.outcome,c.provider,t.state,t.error_code FROM content_jobs c JOIN tasks t ON t.id=c.task_id WHERE c.content_asset_id=$1 AND t.user_id=$2 AND t.workspace_id IS NULL ORDER BY t.created_at DESC,t.id DESC LIMIT 1`,[contentAssetId,scope.userId])).rows[0];
+  const job=(await tx.query(`SELECT c.task_id,c.outcome,c.provider,t.state,t.error_code FROM content_jobs c JOIN tasks t ON t.id=c.task_id WHERE c.content_asset_id=$1 AND c.operation='tag_extract' AND t.user_id=$2 AND t.workspace_id IS NULL ORDER BY t.created_at DESC,t.id DESC LIMIT 1`,[contentAssetId,scope.userId])).rows[0];
   const processingStatus=asset.processing_status==='ready'?'ready':'needs-processing';
   return {contentAssetId,tags:tags.rows.map(x=>({tagId:x.tag_id,displayName:x.display_name,normalizedName:x.normalized_name,source:x.source})),tagSetVersion:Number(asset.tag_set_version),tagEtag:`"tags-${contentAssetId}-${asset.tag_set_version}"`,manualOverride:asset.tag_manual_override,suggestions:suggestions.rows.map(x=>({suggestionId:x.suggestion_id,contentAssetRevisionId:x.content_asset_revision_id,labels:x.labels as string[],provider:x.provider,status:x.status,createdAt:x.created_at.toISOString()})),contentAssetEtag:asset.etag,processingStatus,extraction:job?{taskId:job.task_id as string,status:job.state as string,outcome:job.outcome as string|null,provider:job.provider as string|null,errorCode:job.error_code as string|null}:null};
  }
@@ -357,11 +438,22 @@ export class ContentAssetService {
   await this.cursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
   return true;
  }
- async createContentAsset(scope:Scope,input:{title:string;folderId?:string|null;parts:Record<string,string>;resourceRefs?:ContentAssetResourceRef[];assetKind?:AssetKind;sourceKind?:string;sourceId?:string;processingStatus?:'ready'},key:string){return transaction(this.pool,async tx=>{
-  await assertScope(tx,scope);await this.lockTree(tx,scope.userId,true);
+ async saveExtractedLink(tx: pg.PoolClient, scope: Scope, url: string, body: Awaited<ReturnType<LinkExtractor['extract']>>) {
+  const owner = await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR SHARE", [scope.userId]);
+  if (!owner.rowCount) throw new DomainError(404, 'LINK_OWNER_UNAVAILABLE');
+  return this.createAssetInTransaction(tx,scope,{
+   title:body.title, sourceKind:'link', assetKind:'link', sourceId:url, parts:{raw:body.markdown}
+  });
+ }
+ async createContentAsset(scope:Scope,input:CreateAssetInput,key:string){
+  if(input.sourceKind===RECORDER_SOURCE_KIND)throw new DomainError(400,'CONTENT_ASSET_SOURCE_RESERVED');
+  return transaction(this.pool,async tx=>{await assertScope(tx,scope);return this.createAssetInTransaction(tx,scope,input,key);});
+ }
+ private async createAssetInTransaction(tx:pg.PoolClient,scope:Scope,input:CreateAssetInput,key?:string,recordingMode?:'manual'|'auto'){
+  await this.lockTree(tx,scope.userId,true);
   checkContentAssetParts(input.parts,'input');
-  await this.resourceClaims?.ensure(tx,scope,undefined,(input.resourceRefs??[]).filter(ref=>ref.usage!=='inline-image').map(ref=>ref.resourceId));
-  const prepared=await normalizeOwnedImageParts(tx,scope,input.parts,this.config,this.resourceClaims);
+  if (!recordingMode) await this.resourceClaims?.ensure(tx,scope,undefined,(input.resourceRefs??[]).filter(ref=>ref.usage!=='inline-image').map(ref=>ref.resourceId));
+  const prepared=await normalizeOwnedImageParts(tx,scope,input.parts,this.config,this.resourceClaims,undefined,(input.assetKind??inferAssetKind(input.sourceKind))==='link');
   const normalized={...input,parts:prepared.parts,imageOrigins:prepared.imageOrigins};
   return idempotent(tx,this.secret,scope.userId,'content-asset.create',key,normalized,async()=>{
    const canonicalParts=restoreOwnedImageParts({},prepared);
@@ -381,21 +473,35 @@ export class ContentAssetService {
     await tx.query('INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256) VALUES($1,$2,$3,1,$4,$5)',[partRevisionId,id,part,text,sha(text)]);
    }
    await this.cursor(tx,scope.userId,'content_asset',id,'created',false,rid,1,null,null);
-   const originalAudio=this.audioTranscription && assetKind==='audio' && contentStatus==='draft'
-    ? await originalAudioResource(tx,scope.userId,id) : undefined;
-   if(originalAudio && this.audioTranscription){
+   const originalAudio = assetKind === 'audio' && contentStatus === 'draft' && (recordingMode === 'auto' || (!recordingMode && this.audioTranscription))
+    ? await originalAudioResource(tx, scope.userId, id) : undefined;
+   if (recordingMode === 'auto') {
+    if (!originalAudio) throw new DomainError(409,'RECORDING_UPLOAD_MISMATCH');
+    const status = await enqueueRecordingTranscription(tx, scope, {
+     assetId: id, resourceId: originalAudio, rawRevisionId, language: 'auto',
+    }, this.audioTranscription);
+    await tx.query('UPDATE content_assets SET processing_status=$2 WHERE content_asset_id=$1',[id,status]);
+   } else if (originalAudio && this.audioTranscription) {
     await tx.query("UPDATE content_assets SET processing_status='processing' WHERE content_asset_id=$1",[id]);
     await this.audioTranscription.enqueue(tx,scope,{assetId:id,resourceId:originalAudio,rawRevisionId});
-   }else{
+   } else if (recordingMode !== 'manual') {
     if(this.config?.tagExtractorProvider!=='disabled')await this.task(tx,scope,id,rid);
     await this.indexContentAsset(tx,scope,id);
    }
    return this.contentAssetDto(tx,scope,id);
   });
- });}
+ }
  async updateContentAsset(scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string,key:string){
   return transaction(this.pool,async tx=>{
-   await assertScope(tx,scope);await this.lockTree(tx,scope.userId,true);
+   await assertScope(tx,scope);
+   return this.updateAssetInTransaction(tx,scope,id,input,ifMatch,key);
+  });
+ }
+ async applyLinkOutline(tx:pg.PoolClient,scope:Scope,id:string,rawRevision:string,outlineRevision:string,markdown:string){
+  return this.updateAssetInTransaction(tx,scope,id,{parts:{outline:markdown}},undefined,undefined,{rawRevision,outlineRevision});
+ }
+ private async updateAssetInTransaction(tx:pg.PoolClient,scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string|undefined,key:string|undefined,expected?:{rawRevision:string;outlineRevision:string}){
+   await this.lockTree(tx,scope.userId,true);
    checkContentAssetParts(input.parts??{},'input');
    // Existing image pins can survive a partial body edit. Serialize their writes
    // before the contentAsset row, just like new upload claims; title-only edits need neither.
@@ -406,14 +512,20 @@ export class ContentAssetService {
    )).rowCount) await this.resourceClaims.lockAccount(tx,scope);
    await this.resourceClaims?.ensure(tx,scope,undefined,(input.resourceRefs??[]).filter(ref=>ref.usage!=='inline-image').map(ref=>ref.resourceId));
    // Normalize before the idempotency digest and before comparing revisions.
-   const prepared=await normalizeOwnedImageParts(tx,scope,input.parts??{},this.config,this.resourceClaims);
+   const assetKind = input.parts && (await this.findContentAsset(tx,scope,id))?.asset_kind;
+   const prepared=await normalizeOwnedImageParts(tx,scope,input.parts??{},this.config,this.resourceClaims,undefined,assetKind==='link');
    const normalized={...input,...(input.parts?{parts:prepared.parts}:{}),imageOrigins:prepared.imageOrigins};
    return idempotent(tx,this.secret,scope.userId,'content-asset.update',key,{id,input:normalized,ifMatch},async()=>{
     const asset=await this.findContentAsset(tx,scope,id,'FOR UPDATE OF asset');
     if(!asset||asset.state!=='active')throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
-    if(asset.etag!==ifMatch)throw new DomainError(412,'CONTENT_ASSET_REVISION_MISMATCH');
+    if(!expected && asset.etag!==ifMatch)throw new DomainError(412,'CONTENT_ASSET_REVISION_MISMATCH');
     if (input.folderId !== undefined) await this.assertActiveFolder(tx, scope.userId, input.folderId);
     const previous=(await tx.query<{part:string;part_revision_id:string;revision:number;content_markdown:string}>('SELECT part,part_revision_id,revision,content_markdown FROM content_asset_parts WHERE content_asset_id=$1',[id])).rows;
+    if(expected && (asset.source_kind!=='link'
+      || previous.find(p=>p.part==='raw')?.part_revision_id!==expected.rawRevision
+      || previous.find(p=>p.part==='outline')?.part_revision_id!==expected.outlineRevision)){
+     throw new DomainError(409,'AI_TEMPLATE_SOURCE_CHANGED');
+    }
     const complete=Object.fromEntries(previous.map(p=>[p.part,p.content_markdown]));
     const canonicalParts=restoreOwnedImageParts(complete,prepared);
     checkContentAssetParts(canonicalParts);
@@ -421,6 +533,11 @@ export class ContentAssetService {
     Object.assign(complete,canonicalParts);
     const pendingAudio=asset.asset_kind==='audio' && asset.processing_status==='processing';
     const previousAudio=pendingAudio && input.resourceRefs ? await originalAudioResource(tx,scope.userId,id) : undefined;
+    if (asset.source_kind===RECORDER_SOURCE_KIND && input.resourceRefs) {
+     const originals=input.resourceRefs.filter(ref=>ref.usage==='original');
+     if(originals.length!==1 || originals[0]!.resourceId.toLowerCase()!==await originalAudioResource(tx,scope.userId,id))
+      throw new DomainError(409,'RECORDING_ORIGINAL_IMMUTABLE');
+    }
     const refsChanged=updatesRefs?await syncContentAssetRefs(tx,scope,id,complete,input.resourceRefs):false;
     const supersedesAudio=pendingAudio && (Object.hasOwn(input.parts??{},'raw')
      || Boolean(refsChanged && input.resourceRefs && previousAudio!==await originalAudioResource(tx,scope.userId,id)));
@@ -446,7 +563,6 @@ export class ContentAssetService {
     else if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleMetadataRefresh(tx,scope,id);
     return this.contentAssetDto(tx,scope,id);
    });
-  });
  }
  async putContentAssetPart(scope:Scope,id:string,part:string,markdown:string,ifMatch:string,key:string){checkPart(part);return this.updateContentAsset(scope,id,{parts:{[part]:markdown}},ifMatch,key);}
  async moveContentAssets(scope: Scope, folderId: string | null, contentAssets: Array<{contentAssetId:string;etag:string}>, key: string) {

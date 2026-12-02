@@ -34,6 +34,7 @@ const userIds: string[] = [], contentAssetIds: string[] = [];
 beforeAll(() => migrate(migrationConfig));
 afterAll(async () => {
   try {
+    await root.query('DELETE FROM asset_tags WHERE user_id=ANY($1::uuid[])', [userIds]);
     await root.query('DELETE FROM content_asset_parts WHERE content_asset_id=ANY($1::uuid[])', [contentAssetIds]);
     await root.query('DELETE FROM content_assets WHERE content_asset_id=ANY($1::uuid[])', [contentAssetIds]);
     await root.query('DELETE FROM content_events WHERE user_id=ANY($1::uuid[])', [userIds]);
@@ -102,11 +103,59 @@ it('returns 45 active contentAssets as 20, 20 and 5 without duplicates or missin
 
 it('returns no next cursor for an empty page or exactly 20 contentAssets', async () => {
   const f = await fixture();
-  expect(await contentAssets.listContentAssets(f.scope)).toEqual({ items: [], nextCursor: null });
+  expect(await contentAssets.listContentAssets(f.scope)).toEqual({ assetKinds, items: [], nextCursor: null });
   await seed(f, 20);
   const page = await contentAssets.listContentAssets(f.scope);
   expect(page.items).toHaveLength(20);
   expect(page.nextCursor).toBeNull();
+});
+
+it('filters before pagination, returns every kind and binds cursors to the filter', async () => {
+  const f = await fixture(), ids = await seed(f, 43);
+  const images = ids.filter((_, i) => i % 2 === 0);
+  await root.query("UPDATE content_assets SET asset_kind='image' WHERE content_asset_id=ANY($1::uuid[])", [images]);
+  const fileId = ids[1]!;
+  await root.query("UPDATE content_assets SET asset_kind='file' WHERE content_asset_id=$1", [fileId]);
+  // UPDATE touches updated_at, so read the final ordering from the fixture.
+  const expected = (await root.query<{content_asset_id: string}>(
+    "SELECT content_asset_id FROM content_assets WHERE user_id=$1 AND asset_kind='image' ORDER BY updated_at DESC,content_asset_id",
+    [f.scope.userId],
+  )).rows.map(row => row.content_asset_id);
+  const app = await buildApiServer({config});
+  const get = (query: Record<string, string | string[]>) => app.inject({url: '/api/v1/content-assets', headers: fixtureScopeHeaders(f.bearer), query});
+  try {
+    const first = await get({assetKind: 'image'});
+    expect(first.statusCode, first.body).toBe(200);
+    const page = first.json().data;
+    expect(page.assetKinds).toEqual(assetKinds);
+    expect(page.items.map((item: {contentAssetId: string}) => item.contentAssetId)).toEqual(expected.slice(0, 20));
+    const last = (await get({assetKind: 'image', cursor: page.nextCursor})).json().data;
+    expect(last.items.map((item: {contentAssetId: string}) => item.contentAssetId)).toEqual(expected.slice(20));
+    expect(last.nextCursor).toBeNull();
+    expect((await get({assetKind: 'audio'})).json().data).toEqual({assetKinds, items: [], nextCursor: null});
+    const all = (await get({})).json().data;
+    expect(all.assetKinds).toEqual(assetKinds);
+    const mixed = await get({assetKind: ['image', 'file']});
+    expect(mixed.statusCode, mixed.body).toBe(200);
+    const mixedPage = mixed.json().data;
+    expect(mixedPage.items).toHaveLength(20);
+    const tail = await get({assetKind: ['file', 'image', 'image'], cursor: mixedPage.nextCursor});
+    expect(tail.statusCode, tail.body).toBe(200);
+    expect(tail.json().data.nextCursor).toBeNull();
+    const combined = [...mixedPage.items, ...tail.json().data.items];
+    expect(combined.map(item => item.contentAssetId).sort()).toEqual([...images, fileId].sort());
+    expect((await get({assetKind: ['image', 'unknown']})).statusCode).toBe(400);
+    const invalidQueries: Record<string, string | string[]>[] = [
+      {cursor: mixedPage.nextCursor, assetKind: ['image', 'audio']},
+      {cursor: page.nextCursor}, {cursor: page.nextCursor, assetKind: 'file'}, {cursor: all.nextCursor, assetKind: 'image'},
+    ];
+    for (const query of invalidQueries) {
+      const invalid = await get(query);
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.body).toContain('CONTENT_ASSET_CURSOR_INVALID');
+    }
+    expect((await get({assetKind: 'unknown'})).statusCode).toBe(400);
+  } finally { await app.close(); }
 });
 
 it('uses contentAsset ID to continue across equal update timestamps', async () => {
@@ -356,6 +405,36 @@ it('serves 20 metadata summaries over HTTP while detail retains the complete lat
     expect(next.json().data.items).toHaveLength(1); expect(next.json().data.nextCursor).toBeNull();
     const detail = await app.inject({ method: 'GET', url: `${url}/${ids[0]}`, headers });
     expect(detail.statusCode, detail.body).toBe(200);
-    expect(detail.json().data.parts.raw.contentMarkdown).toBe(content);
+    const emptyHash = createHash('sha256').update('').digest('hex');
+    expect(detail.json().data.parts).toEqual([
+      { part: 'raw', title: '内容', partRevisionId: expect.any(String), contentMarkdown: content,
+        contentSha256: createHash('sha256').update(content).digest('hex') },
+      { part: 'outline', title: '纲要', partRevisionId: `absent-${ids[0]}-outline`, contentMarkdown: '', contentSha256: emptyHash },
+      { part: 'germination', title: '深度洞察', partRevisionId: `absent-${ids[0]}-germination`, contentMarkdown: '', contentSha256: emptyHash },
+    ]);
+  } finally { await app.close(); }
+});
+
+it('pages the authenticated account tag dictionary independently of asset membership', async () => {
+  const owner = await fixture(), other = await fixture();
+  const app = await buildApiServer({ config });
+  const url = '/api/v1/asset-tags', headers = fixtureScopeHeaders(owner.bearer);
+  try {
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect((await app.inject({ url, headers, query: {userId: other.scope.userId} })).statusCode).toBe(400);
+    expect((await app.inject({ url, headers })).json().data).toEqual({ items: [], nextCursor: null });
+    const names = Array.from({length: 21}, (_, i) => 'tag-' + String(i).padStart(2, '0'));
+    for (const [userId, labels] of [[owner.scope.userId, names], [other.scope.userId, ['tag-00', 'tag-foreign']]] as const) {
+      await root.query(`INSERT INTO asset_tags(tag_id,user_id,normalized_name,display_name,source)
+        SELECT gen_random_uuid(),$1,name,upper(name),'manual' FROM unnest($2::text[]) AS name`, [userId, labels]);
+    }
+    const page = await app.inject({ url, headers });
+    expect(page.statusCode, page.body).toBe(200);
+    expect(page.headers['cache-control']).toBe('no-store');
+    expect(page.json().data.items).toEqual(names.slice(0, 20).map(normalizedName => ({
+      tagId: expect.any(String), normalizedName, displayName: normalizedName.toUpperCase(),
+    })));
+    const last = await app.inject({ url, headers, query: {cursor: page.json().data.nextCursor} });
+    expect(last.json().data).toEqual({items: [{tagId: expect.any(String), normalizedName: 'tag-20', displayName: 'TAG-20'}], nextCursor: null});
   } finally { await app.close(); }
 });

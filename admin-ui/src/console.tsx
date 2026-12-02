@@ -2,6 +2,7 @@ import { Alert, Button } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { AiTemplatesPage } from './ai-templates';
 import { ConfigurationPage } from './configuration';
+import { HomeBannersPage } from './home-banners';
 import { Icon } from './icons';
 import type { AdminIdentity } from './session';
 import { UserManagement } from './users';
@@ -12,13 +13,14 @@ const pages = {
   users: { label: '用户管理', icon: 'users' },
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
+  'home-banners': { label: '首页轮播图', icon: 'image' },
 } as const;
 
 type AdminPage = keyof typeof pages;
 
 function currentPage(): AdminPage {
   const hash = window.location.hash.slice(1);
-  return hash === 'configuration' || hash === 'ai-templates' ? hash : 'users';
+  return hash === 'configuration' || hash === 'ai-templates' || hash === 'home-banners' ? hash : 'users';
 }
 
 function readSidebarPreference() {
@@ -127,6 +129,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} />}
         {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'ai-templates' && <AiTemplatesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
       </main>
     </div>
   );

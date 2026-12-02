@@ -1,3 +1,11 @@
+## v0.2.0 录音卡（2026-11-27）
+
+迁移 0006 建立绑定表，0010 增加蓝牙绑定码并允许型号为空。0011 增加原文件元信息和覆盖软删的单卡录音索引，升级 API 前须先执行迁移。API 按登录账号与 SN 处理绑定，Worker 读取纲要服务配置。隔离测试使用临时 PostgreSQL、Redis 和仓库初始化脚本。 [接口与验收记录](acceptance/recorder-v020.md)
+
+## 创作页链接导入（2026-11-27）
+
+API 受理和查询，Scheduler 投递，Worker 提取。JUSTONE_API_TOKEN 移至 Worker，HUAHUO_SHARE_HOST 由 API 与 Worker 共用。切换前停止旧 API、排空旧 Worker，并将数据库迁移至 0007。 [验收记录](acceptance/link-extraction.md)
+
 ## 发布保护安装与原地复核（2026-11-17）
 
 只更新已确认测试机的Server发布执行器及小型策略文件，没有替换业务镜像、停止容器或更改ENV/入口配置。安装时成功业务版本为085de22，安装前后四容器ID与成功记录一致。真实同SHA调用返回OK，旧b729842调用在checkout被拒绝，两次均0业务重启，公开ready200。后续按services选择角色，成功记录逐角色保存镜像，不再要求未更新角色与全局SHA同镜像；未做真实单角色新业务发布演示，15组合替换范围来自替身。详见[验收](acceptance/release-order-and-services.md)。

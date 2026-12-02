@@ -38,13 +38,13 @@ describe('role configuration',()=>{
    .toThrow('INVALID_CONFIG:STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT');
  });
  it.each(['ALIYUN_RAM_ACCESS_KEY_ID','ALIYUN_RAM_ACCESS_KEY_SECRET'])('requires %s for OSS without falling back to retired aliases',key=>{
-  for(const role of ['api-server','worker'] as const)expect(()=>loadConfig(role,{...env,STORAGE_DRIVER:'aliyun-oss',
+  for(const role of ['api-server','admin','worker'] as const)expect(()=>loadConfig(role,{...env,STORAGE_DRIVER:'aliyun-oss',
    STORAGE_ALIYUN_OSS_ENDPOINT:'https://oss-cn-beijing.aliyuncs.com',STORAGE_ALIYUN_OSS_BUCKET:'test-bucket',
    ALIYUN_RAM_ACCESS_KEY_ID:'shared-test-id',ALIYUN_RAM_ACCESS_KEY_SECRET:'shared-test-secret',[key]:'',
    STORAGE_ALIYUN_OSS_ACCESS_KEY_ID:'unused-legacy-id',STORAGE_ALIYUN_OSS_ACCESS_KEY_SECRET:'unused-legacy-secret'})).toThrow(`INVALID_CONFIG:${key}`);
  });
  it('does not require RAM credentials for roles without an Aliyun client',()=>{
-  for(const role of ['admin','scheduler','migrate'] as const)expect(loadConfig(role,{...env,STORAGE_DRIVER:'aliyun-oss'}).storageAliyunOss).toBeUndefined();
+  for(const role of ['scheduler','migrate'] as const)expect(loadConfig(role,{...env,STORAGE_DRIVER:'aliyun-oss'}).storageAliyunOss).toBeUndefined();
   expect(loadConfig('api-server',env).storageAliyunOss).toBeUndefined();
  });
  it('validates the shared Milvus concurrency limit',()=>{

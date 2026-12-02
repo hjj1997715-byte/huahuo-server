@@ -1,10 +1,12 @@
 import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
+import { loadRecordingOutlineConfig, type RecordingOutlineSettings } from './recording-outline.js';
 import type { QueueName } from '../modules/tasks/model.js';
 import { loadMetricsConfig, type MetricsConfig } from './metrics.js';
 import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { packageVersion } from '../observability/identity.js';
 import { loadAgentBaseUrl, loadApiServiceBaseUrl } from './service-addresses.js';
 import { randomUUID } from 'node:crypto';
+import { isIPv4 } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { loadAliyunOtpConfig, loadFeishuOtpConfig, type AliyunOtpConfig, type FeishuOtpConfig } from './sms.js';
 import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './processing-nodes.js';
@@ -19,6 +21,7 @@ export interface AppConfig {
   telemetry: TelemetryConfig;
   processingNodes: ProcessingNodesConfig;
   funAsr?: FunAsrWorkflowConfig;
+  recordingOutline?: RecordingOutlineSettings;
   runtimeRevision: number;
   uploadHardMaxBytes: number;
   taskPolicy: { maxAttempts:number;retryBaseMs:number;retryMaxMs:number;concurrency:Record<QueueName,number> };
@@ -30,6 +33,7 @@ export interface AppConfig {
   statementTimeout: number; redisCacheUrl: string; redisQueueUrl: string;
   schemaMinVersion: number; instanceId: string; logLevel: string;
   connectDeadlineMs: number; migrationLockTimeoutMs: number;
+  justOneApiToken?: string; huahuoShareHost?: string;
   appTokenSecret?: string; adminSessionSecret?: string;
   jwt: { issuer:string; audience:string[]; serverAudience:string; keyId:string; accessTtlSeconds:number; refreshTtlSeconds:number; privateKeyPem?:string; publicKeyPem?:string };
   gatewayStudio: { enabled: boolean; origin: string; publicPath: string };
@@ -37,6 +41,7 @@ export interface AppConfig {
   smsFeishu?: FeishuOtpConfig;
   feishuLogin?: FeishuLoginConfig;
   appEnv: string; agreementVersion: string; privacyVersion: string; adminOrigin: string;
+  adminLanOrigin?: string;
   billingMode: 'disabled' | 'development' | 'live'; billingPolicyVersion: string;
   storageDriver: 'local' | 's3' | 'aliyun-oss'; storageLocalRoot: string; maxUploadBytes: number;
   appPublicBaseUrl: string;
@@ -115,6 +120,15 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     const base = role === 'api-server' ? 'APP_PUBLIC_BASE_URL' : 'ADMIN_PUBLIC_BASE_URL';
     const value = url(base, appEnv === 'production' ? ['https:'] : ['http:', 'https:']);
     if (new URL(value).username || new URL(value).password) fail(base);
+  }
+  const adminOrigin = env.ADMIN_PUBLIC_BASE_URL ? new URL(env.ADMIN_PUBLIC_BASE_URL).origin : '';
+  let adminLanOrigin: string | undefined;
+  if (role === 'admin' && env.ADMIN_LAN_HOST) {
+    const host = env.ADMIN_LAN_HOST;
+    if (appEnv !== 'development' || !isIPv4(host) || !/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(host)) fail('ADMIN_LAN_HOST');
+    const lan = new URL(adminOrigin);
+    lan.hostname = host;
+    adminLanOrigin = lan.origin;
   }
   const jwtPrivateKey = env.APP_JWT_PRIVATE_KEY?.trim() ? Buffer.from(env.APP_JWT_PRIVATE_KEY.trim(), 'base64').toString('utf8') : undefined;
   const jwtPublicKey = env.APP_JWT_PUBLIC_KEY?.trim() ? Buffer.from(env.APP_JWT_PUBLIC_KEY.trim(), 'base64').toString('utf8') : undefined;
@@ -205,7 +219,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   let storageS3:AppConfig['storageS3'];
   if(storageDriver==='s3'&&['api-server','worker'].includes(role))storageS3={endpoint:url('STORAGE_S3_ENDPOINT',appEnv==='production'?['https:']:['http:','https:']),region:env.STORAGE_S3_REGION??'us-east-1',bucket:required('STORAGE_S3_BUCKET'),accessKeyId:required('STORAGE_S3_ACCESS_KEY_ID'),secretAccessKey:required('STORAGE_S3_SECRET_ACCESS_KEY'),maxBytes:uploadHardMaxBytes};
   let storageAliyunOss:AppConfig['storageAliyunOss'];
-  if(storageDriver==='aliyun-oss'&&['api-server','worker'].includes(role))storageAliyunOss={endpoint:url('STORAGE_ALIYUN_OSS_ENDPOINT',appEnv==='production'?['https:']:['http:','https:']),...(env.STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT?.trim()?{publicEndpoint:url('STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT',['https:'])}:{}),region:env.STORAGE_ALIYUN_OSS_REGION??'cn-beijing',bucket:required('STORAGE_ALIYUN_OSS_BUCKET'),accessKeyId:required('ALIYUN_RAM_ACCESS_KEY_ID'),accessKeySecret:required('ALIYUN_RAM_ACCESS_KEY_SECRET'),secure:env.STORAGE_ALIYUN_OSS_SECURE!=='false',timeoutMs:integer('STORAGE_ALIYUN_OSS_TIMEOUT_MS',120000,1000,600000),...(env.STORAGE_ALIYUN_OSS_KEY_PREFIX?.trim()?{keyPrefix:env.STORAGE_ALIYUN_OSS_KEY_PREFIX.trim()}:{}),maxBytes:uploadHardMaxBytes};
+  if(storageDriver==='aliyun-oss'&&['api-server','admin','worker'].includes(role))storageAliyunOss={endpoint:url('STORAGE_ALIYUN_OSS_ENDPOINT',appEnv==='production'?['https:']:['http:','https:']),...(env.STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT?.trim()?{publicEndpoint:url('STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT',['https:'])}:{}),region:env.STORAGE_ALIYUN_OSS_REGION??'cn-beijing',bucket:required('STORAGE_ALIYUN_OSS_BUCKET'),accessKeyId:required('ALIYUN_RAM_ACCESS_KEY_ID'),accessKeySecret:required('ALIYUN_RAM_ACCESS_KEY_SECRET'),secure:env.STORAGE_ALIYUN_OSS_SECURE!=='false',timeoutMs:integer('STORAGE_ALIYUN_OSS_TIMEOUT_MS',120000,1000,600000),...(env.STORAGE_ALIYUN_OSS_KEY_PREFIX?.trim()?{keyPrefix:env.STORAGE_ALIYUN_OSS_KEY_PREFIX.trim()}:{}),maxBytes:uploadHardMaxBytes};
   if(storageAliyunOss){
     const publicUrl=new URL(storageAliyunOss.publicEndpoint??storageAliyunOss.endpoint);
     if(publicUrl.hostname.includes('-internal.'))fail('STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT');
@@ -224,6 +238,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     metrics: loadMetricsConfig(role, env),
     telemetry: loadTelemetryConfig(env, packageVersion),
     processingNodes:loadProcessingNodesConfig(env),runtimeRevision:0,uploadHardMaxBytes,
+    recordingOutline: role==='worker' ? loadRecordingOutlineConfig(env) : undefined,
     funAsr: loadFunAsrWorkflowConfig(role, env, billingMode),
     taskPolicy:{maxAttempts:3,retryBaseMs:1000,retryMaxMs:60000,concurrency:{content:2,ai:1,commercial:1,maintenance:1}},
     queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',1000,100,10000),
@@ -240,6 +255,8 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     schemaMinVersion: integer('DB_SCHEMA_MIN_VERSION', 1, 1, 99999), instanceId: randomUUID(), logLevel,
     connectDeadlineMs: integer('DATABASE_CONNECT_DEADLINE_MS', 60000, 1000, 120000),
     migrationLockTimeoutMs: integer('MIGRATION_LOCK_TIMEOUT_MS', 10000, 100, 60000),
+    ...(role === 'worker' ? {justOneApiToken:env.JUSTONE_API_TOKEN?.trim()} : {}),
+    ...(role === 'api-server' || role === 'worker' ? {huahuoShareHost:env.HUAHUO_SHARE_HOST?.trim().toLowerCase()} : {}),
     appTokenSecret: env.APP_TOKEN_SECRET,
     adminSessionSecret: env.ADMIN_SESSION_SECRET,
     feishuLogin: role === 'admin' ? feishuLoginConfig(env, env.ADMIN_PUBLIC_BASE_URL) : undefined,
@@ -257,7 +274,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     smsAliyun, smsFeishu, appEnv,
     agreementVersion: env.USER_AGREEMENT_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     privacyVersion: env.PRIVACY_POLICY_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
-    adminOrigin: env.ADMIN_PUBLIC_BASE_URL ? new URL(env.ADMIN_PUBLIC_BASE_URL).origin : '',
+    adminOrigin, adminLanOrigin,
     billingMode, billingPolicyVersion,
     storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000', tagExtractorProvider,
     milvus: {

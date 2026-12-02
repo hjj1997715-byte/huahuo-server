@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { Type } from '@sinclair/typebox';
 
 import { ErrorSchema, success } from '../../contracts/envelope.js';
-import type { AdminScope } from '../admin/service.js';
+import type { AdminRouteGuard } from '../admin/routes.js';
 import { Envelope, Strict } from '../identity/schemas.js';
 import type { AiTemplateCatalog } from './catalog.js';
 import { CatalogSchema, SceneKeySchema, type Catalog, type SceneKey } from './model.js';
@@ -30,11 +30,7 @@ const response = {
 
 export function registerAiTemplateAdminRoutes(
   app: FastifyInstance, catalog: AiTemplateCatalog,
-  guard: {
-    auth: (req: FastifyRequest) => Promise<void>;
-    csrf: (req: FastifyRequest) => Promise<void>;
-    scope: (req: FastifyRequest) => AdminScope;
-  },
+  guard: AdminRouteGuard,
 ) {
   const scene = (req: FastifyRequest) => (req.params as { sceneKey: SceneKey }).sceneKey;
   const preHandler = [guard.auth, guard.csrf];

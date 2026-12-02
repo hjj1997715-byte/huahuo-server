@@ -109,20 +109,22 @@ describe('release database gates on real isolated PostgreSQL', () => {
     const sql = await readFile('scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql', 'utf8');
     const count = await runDatabaseAssertions(migrator, sql);
     for (const role of ['API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
-      const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`]!;
+      const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`];
+      const runtimeUrl = databaseUrl && new URL(databaseUrl);
+      if (!runtimeUrl || runtimeUrl.host !== new URL(migrationUrl!).host || runtimeUrl.pathname !== new URL(migrationUrl!).pathname
+        || runtimeUrl.username !== `huahuo_${role.toLowerCase()}`) throw new Error('REAL_ISOLATED_TEST_RUNTIME_ROLE_REQUIRED');
       await expect(runDatabaseAssertions({ ...migrator, databaseUrl }, sql)).resolves.toBe(count);
     }
   });
-  it('distinguishes RDS platform membership, explicit admission grants and actual runtime permissions', async () => {
+  const ownedRun = /^\/huahuo_test_([0-9a-f]{32})$/.exec(new URL(migrationUrl!).pathname)?.[1];
+  it.skipIf(!ownedRun)('distinguishes RDS platform membership, explicit admission grants and actual runtime permissions', async () => {
     // Only the integration runner's own disposable PostgreSQL provides the
     // bootstrap session needed to simulate provider role memberships.
     const database = new URL(migrationUrl!).pathname.slice(1);
-    const runId = /^huahuo_test_([0-9a-f]{32})$/.exec(database)?.[1];
-    if (!runId) throw new Error('OWNED_INTEGRATION_POSTGRES_REQUIRED');
-    const container = `huahuo-test-postgres-${runId}`;
+    const container = `huahuo-test-postgres-${ownedRun}`;
     const label = (name: string) => execFileSync('docker', ['inspect', '--format',
       `{{index .Config.Labels "huahuo.test.${name}"}}`, container], { encoding: 'utf8' }).trim();
-    expect(label('run')).toBe(runId);
+    expect(label('run')).toBe(ownedRun);
     expect(label('purpose')).toBe('integration');
     expect(label('owner')).toBe(await realpath(process.cwd()));
     const source = await readFile('scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql', 'utf8');

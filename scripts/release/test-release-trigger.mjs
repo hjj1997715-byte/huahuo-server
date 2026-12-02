@@ -84,7 +84,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const result = await resolveTestReleaseTrigger(await readReleaseEventContext(), process.env.GH_TOKEN);
     if (!process.env.GITHUB_ENV || !process.env.GITHUB_OUTPUT) fail('TEST_RELEASE_OUTPUT_REQUIRED');
     await appendFile(process.env.GITHUB_ENV, `TEST_RELEASE_SHA=${result.targetSha}\n`);
-    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\n`);
+    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\n`);
     console.log(JSON.stringify({ status: result.deploy ? 'candidate-verified' : 'skipped', ...result }));
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
       `Test candidate: ${result.targetSha}\n\n${result.deploy ? 'CI/source verified; entering the existing five-stage release.'

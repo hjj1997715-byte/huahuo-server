@@ -13,7 +13,6 @@ permissions:
   contents: read
   actions: read
   pull-requests: read
-  id-token: write
 
 # Non-secret fixed targets; the caller and OIDC checks independently validate them.
 env:
@@ -26,8 +25,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Test ACK server deployment acceptance
+  candidate:
+    name: Check test deployment eligibility
     if: >-
       github.repository == 'kyriswu/huahuo-server' &&
       github.ref == 'refs/heads/main' &&
@@ -36,9 +35,11 @@ jobs:
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'test' &&
         github.event.workflow_run.head_repository.full_name == 'kyriswu/huahuo-server'))
-    environment: test
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 5
+    outputs:
+      deploy: ${{ steps.candidate.outputs.deploy }}
+      target_sha: ${{ steps.candidate.outputs.target_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,18 +56,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/test-release-trigger.mjs
+
+  release:
+    name: Deploy to test ACK
+    needs: candidate
+    if: needs.candidate.outputs.deploy == 'true'
+    environment: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      TEST_RELEASE_SHA: ${{ needs.candidate.outputs.target_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify trusted main control revision
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.11.0'
+          package-manager-cache: false
       - name: Confirm the public test API before deploying
-        if: steps.candidate.outputs.deploy == 'true'
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null
       - name: Install locked caller dependencies
-        if: steps.candidate.outputs.deploy == 'true'
         run: |
           npm install --global pnpm@10.15.1
           pnpm install --frozen-lockfile --ignore-scripts
       - name: Verify the ACK release target and OIDC claims
-        if: steps.candidate.outputs.deploy == 'true'
         run: |
           node --input-type=module <<'NODE'
           import { verifyTestReleaseOidcClaims } from './scripts/release/test-release-source.mjs';
@@ -88,7 +111,6 @@ jobs:
           }
           NODE
       - name: Obtain temporary test-server credentials
-        if: steps.candidate.outputs.deploy == 'true'
         uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6 # v1.1.0
         with:
           oidc-provider-arn: ${{ env.GITHUB_OIDC_PROVIDER_ARN }}
@@ -97,14 +119,12 @@ jobs:
           role-session-expiration: 5400
           role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Build on Node01 and release the digest to test ACK
-        if: steps.candidate.outputs.deploy == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           node scripts/release/test-release-source.mjs
           node deploy/k8s/invoke-ack-release.mjs
       - name: Confirm the public test API after deploying
-        if: steps.candidate.outputs.deploy == 'true'
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null

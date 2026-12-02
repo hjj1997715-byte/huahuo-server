@@ -26,7 +26,7 @@ class FakeCluster:
 
     def deployment(self, role):
         labels = {"app.kubernetes.io/name": "huahuo-server", "app.kubernetes.io/component": role}
-        pod = {"serviceAccountName": "sa-huahuo-server", "containers": [{
+        pod = {"serviceAccountName": "sa-huahuo-server", "nodeSelector": {"kubernetes.io/arch": "arm64"}, "containers": [{
             "name": role,
             "image": OLD,
             "env": [{"name": "APP_ENV", "value": "test"},
@@ -168,6 +168,12 @@ class ExistingRolloutTest(unittest.TestCase):
             deployment["spec"]["template"]["spec"]["containers"][0]["image"] = NEW
         self.assertEqual(self.run_rollout(cluster), 0)
         self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_mismatched_live_architecture_stops_before_creating_jobs_or_patching(self):
+        cluster = FakeCluster()
+        cluster.live["api"]["spec"]["template"]["spec"]["nodeSelector"] = {"kubernetes.io/arch": "amd64"}
+        self.assertEqual(self.run_rollout(cluster), 1)
+        self.assertEqual(cluster.events, [])
 
 
 if __name__ == "__main__":

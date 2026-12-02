@@ -338,6 +338,9 @@ def prepare_rollout(context, workloads, image):
         metadata = deployment["metadata"]
         template = spec["template"]["spec"]
         candidate = workloads[role]["spec"]
+        architecture = candidate["template"]["spec"]["nodeSelector"]["kubernetes.io/arch"]
+        if template.get("nodeSelector", {}).get("kubernetes.io/arch") != architecture:
+            raise VerificationError(f"existing {role} scheduling does not match the candidate image architecture")
         containers = template["containers"]
         env = {entry["name"]: entry.get("value") for entry in containers[0]["env"]}
         expected_role = "api-server" if role == "api" else role

@@ -27,7 +27,7 @@ Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调�
 | `HUAHUO_TEST_SOURCE_CHECKOUT` | Server 的专用 Git checkout，`origin` 指向本仓库 |
 | `HUAHUO_TEST_ACR_REPOSITORY` | ACR VPC 域名、命名空间和 Server 仓库 |
 | `HUAHUO_TEST_ACK_CONTEXT` | 已核验的目标测试 ACK kubeconfig context |
-| `HUAHUO_TEST_BUILD_PLATFORM` | 可选，例如 `linux/amd64`，根据测试节点架构设置 |
+| `HUAHUO_TEST_BUILD_PLATFORM` | `linux/arm64`。四个 Server Deployment 和验收、迁移 Job 使用对应节点选择条件 |
 | `HUAHUO_TEST_ACK_NODE_IMAGE` | 可选，同一 ACR 实例中按 digest 固定的基础镜像 |
 | `HUAHUO_TEST_ACK_STATE_DIR` | 可选，默认 `/var/lib/huahuo-test-ack`，存放私有日志和执行锁 |
 | `HUAHUO_TEST_ACK_BOOTSTRAP_EMPTY_DB` | 默认 `false`。只有首次部署明确选定的空库时，才在宿主受控配置中设为 `true` |

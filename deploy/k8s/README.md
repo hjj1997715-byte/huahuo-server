@@ -71,9 +71,9 @@ done
 
 | 配置位置 | 共享池启用值 |
 | --- | --- |
-| 所有角色的 `common.env` | `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`、`PROCESSING_NODE_DOCUMENT_ACK_ENABLED=true`。文档 ACK 的地域、集群和节点池 ID 指向测试池，`BASE_URL` 用 `http://docling-cpu.ns-applications.svc.cluster.local:8000`，`IDLE_SECONDS=300`。 |
+| API、Worker、Scheduler、Admin 的公共配置 | `PROCESSING_NODE_DOCUMENT_ACK_ENABLED=true`。文档 ACK 的地域、集群和节点池 ID 指向测试池，`BASE_URL=http://docling-cpu.ns-applications.svc.cluster.local:8000`，`IDLE_SECONDS=300`。公共配置保留 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=false`。 |
 | API 和 Worker | `FUNASR_COMPUTE_PROVIDER=ack-cpu`、`FUNASR_ACK_SCALING_ENABLED=true`。API 的 `FUNASR_CALLBACK_SECRET` 与 FunASR Pod 一致。 |
-| Worker | `FUNASR_ACK_REGION_ID`、`FUNASR_ACK_CLUSTER_ID`、`FUNASR_ACK_NODE_POOL_ID` 与文档 ACK 的对应值一致。测试 Worker 保留 `FUNASR_ACK_ENDPOINT_MODE=vpc`，通过同地域 VPC 接入点协调共享池。`FUNASR_ACK_BASE_URL=http://funasr-cpu.ns-applications.svc.cluster.local:8000`。保留现有 API token 和私网回调 origin。`FUNASR_IDLE_MS` 留空，沿用上面的共池窗口。 |
+| Worker | 在 Worker 的角色配置中覆盖 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`，由消费 `content` 队列的 Worker 启停节点。`FUNASR_ACK_REGION_ID`、`FUNASR_ACK_CLUSTER_ID`、`FUNASR_ACK_NODE_POOL_ID` 与文档 ACK 的对应值一致。`FUNASR_ACK_ENDPOINT_MODE=vpc`，`FUNASR_ACK_BASE_URL=http://funasr-cpu.ns-applications.svc.cluster.local:8000`。保留现有 API token 和私网回调 origin。`FUNASR_IDLE_MS` 留空，沿用共享池的空闲窗口。 |
 
 发布前排空旧推理 Pod 的任务和待交付结果，核对数据库迁移、两个镜像的拉取权限、私网回调和 Docling 的 `docling-cpu-runtime` OSS 配置。把这两份推理清单部署到测试集群，在所有消费 `content` 的 Worker 上同步交接同一版代码和配置，旧 Worker 退出后再启用共池调度。这些推理 Deployment 和私有运行配置独立于 Server 常驻角色的镜像发布。联调可先从零台提交文档，再提交音频，观察只升到一台。确认两类结果后，在空闲窗口内再提交其中一类任务，核对最后一次交付后的归零时间。 [公共配置](config/common.env.example) · [Worker 配置](config/worker.env.example) · [API 配置](config/api.env.example)
 
@@ -120,6 +120,27 @@ Docling 领取到非空解析结果且无文件错误。FunASR `/readyz` 返回�
 单路从 ACR 拉取新镜像，Pod 创建到就绪 75 秒，容器启动到就绪 36 秒。共机两轮均由 `/readyz` 观测到 `1 → 2 → 3 → 4`，首路从 Pod 创建算约 33–34 秒，4 路全部就绪约 107–111 秒。两轮 Kubernetes FunASR Pod Ready 均为 45 秒，Docling 均为 26 秒。首轮共机在只就绪一路时接单，模型处理 89.56 秒。第二轮共机在 4 路全部就绪后接单，模型处理 41.84 秒。
 
 所有转写均完成领取、ACK 和 410 回查，Docling 返回非空解析结果且无文件错误。两个工作负载均无重启。测试使用隔离 Pod、回环请求和 Docling 本地存储模式，业务 Worker 与 OSS 不在这轮验收范围内。试跑资源已清理，节点池保持一台。
+
+### 2026-12-02 测试 ACK 业务服务发布验收
+
+Node01 的发布记录与候选构建记录均指向 `test` 提交 `0039337` 和 Server 镜像 `sha256:9db41cd350277d991fe9251008b51d3a8eec8b75cb8c985048aebc08358a868e`。API、Worker、Scheduler、Admin 各有一个就绪 Pod。四个角色均已加载文档 ACK 配置，只有 Worker 启用云控制。FunASR 和 Docling 使用同一测试节点池，回调地址配置为业务 API 的集群内 Service。
+
+本轮从零台节点开始。以下时间均为北京时间，累计耗时从 Worker 在 20:36:53.989 发起扩容算起。
+
+| 观测点 | 距扩容请求 |
+| --- | ---: |
+| Kubernetes 节点 Ready | 约 62 秒 |
+| Worker 探测到 Docling 就绪 | 149.228 秒 |
+| Worker 探测到 FunASR 第一路就绪 | 159.201 秒 |
+| 356.7 秒样例音频完成结果确认 | 253.588 秒 |
+
+FunASR 的 `/readyz` 容量从 1 路增至 2 路，再增至 4 路，PostgreSQL 中的调度容量随之更新为 4。Worker 使用上游报告的容量，Docling 的提交上限为 2。本轮通过查询领取转写结果并发送 ACK。音频从上传到 ACK 用时 91.9 秒，其中模型处理 89.436 秒。20:41:07.577 结果 ACK 返回 200，再次查询返回 410。
+
+两份小 PDF 均返回预期正文。第一份与音频任务并行。两类任务确认后，20:41:08.166 首次进入空闲窗口。窗口内提交第二份 PDF 复用了同一节点并取消倒计时，20:41:17.621 确认文档结果，20:41:17.977 重新开始计时。
+
+最后一次连续空闲 300.568 秒后，Worker 在 20:46:18.545 请求缩容。ACK 在 20:46:22.387 接受请求。20:47:38.557 首次观察到期望和实际节点数均为 0，20:47:53.802 再次确认节点池状态为 `active`、节点数为 0/0。Worker 日志记录本轮运行时长为 654.934 秒，包含冷启动、推理、空闲等待和节点释放，可用于核对测试账单。
+
+本轮以服务身份执行，覆盖集群内的调度、推理与结果确认。App 用户登录后提交资产的流程仍待验收。
 
 ## 已部署后的镜像更新
 

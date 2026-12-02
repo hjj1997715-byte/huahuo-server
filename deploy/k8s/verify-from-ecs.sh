@@ -69,17 +69,18 @@ verify_test_tip() {
 }
 verify_test_tip
 
-gateway=https://test-api.huahuoai.net
+gateway_host=test-api.hzkeyouxiang.cn
+gateway=https://$gateway_host
 gateway_smoke() {
   local path response status
   for path in live ready; do
     curl --silent --show-error --fail --max-time 5 --noproxy '*' \
-      --resolve test-api.huahuoai.net:443:127.0.0.1 "$gateway/health/$path" |
+      --resolve "$gateway_host:443:127.0.0.1" "$gateway/health/$path" |
       jq -e --arg status "$path" '.success==true and .data.service=="api-server" and .data.status==$status' >/dev/null
   done
   response=$(mktemp "$state_dir/anonymous.XXXXXX")
   status=$(curl --silent --show-error --max-time 5 --noproxy '*' \
-    --resolve test-api.huahuoai.net:443:127.0.0.1 -o "$response" -w '%{http_code}' "$gateway/api/v1/me/status") || status=000
+    --resolve "$gateway_host:443:127.0.0.1" -o "$response" -w '%{http_code}' "$gateway/api/v1/me/status") || status=000
   if [[ "$status" != 401 ]] || ! jq -e '.success==false and .error.code=="UNAUTHORIZED"' "$response" >/dev/null; then
     rm -f -- "$response"
     printf '%s\n' 'The test gateway did not reject an anonymous request as expected.' >&2
@@ -126,7 +127,7 @@ python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$i
 if [[ -n "$rollout" ]]; then
   gateway_smoke
   if [[ -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
-    docker run --rm --network host --add-host test-api.huahuoai.net:127.0.0.1 \
+    docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
       --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" --env "SMOKE_BASE_URL=$gateway" \
       --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
       "$image" node /tmp/release-smoke.mjs

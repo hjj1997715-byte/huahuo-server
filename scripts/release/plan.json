@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261202-shared-cpu-pool",
-  "baseRevision": "54eaae44529971d1c874da0489005e4bac23a1b0",
+  "baseRevision": "4cd073c346fbf46acfc1894922cc582466fd3c16",
   "services": [
     "api-server",
     "admin",

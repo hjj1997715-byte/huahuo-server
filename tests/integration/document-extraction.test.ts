@@ -198,10 +198,11 @@ describe('existing document workflows: real isolated PG/Redis/storage, loopback 
     expect((await status.read())?.state).toBe('standby');expect(resize).toEqual([]);
 
     const created=await s.start();
-    expect(await s.engine.execute(await s.attempt(created.jobId))).toBe(false);
     expect(await store.counts()).toEqual({active:0,queued:1});expect(postCount).toBe(0);
     await Promise.all([coordinator.collect(),replica.document!.collect()]);await coordinator.collect();
     expect(resize).toEqual([1]);expect((await status.read())?.state).toBe('warming_up');expect(await store.available()).toBe(false);
+    expect(await s.engine.execute(await s.attempt(created.jobId))).toBe(false);
+    expect(await store.counts()).toEqual({active:0,queued:1});expect(postCount).toBe(0);
 
     ready=true;await coordinator.collect();expect(await store.available()).toBe(true);
     if(shared)expect((await pools.audio!.store.read()).readyAt).toBeNull();

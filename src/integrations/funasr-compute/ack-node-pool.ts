@@ -9,6 +9,7 @@ export interface AckNodePoolSnapshot {
   desiredSize: AckNodePoolSize;
   totalNodes: number;
   state: string;
+  name?: string;
 }
 
 export interface AckNodePool {
@@ -123,7 +124,8 @@ export class AliyunAckNodePool implements AckNodePool {
       throw new AckNodePoolError('FUNASR_ACK_POOL_INELIGIBLE');
     }
     if (!state) throw new AckNodePoolError('FUNASR_ACK_RESPONSE_INVALID');
-    return { desiredSize, totalNodes, state };
+    const name = safe(info.name);
+    return { desiredSize, totalNodes, state, ...(name ? { name } : {}) };
   }
 
   async setDesiredSize(size: AckNodePoolSize, signal?: AbortSignal): Promise<void> {

@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261202-auth-notifications",
-  "baseRevision": "63d3d756a2c5707e91052536425704b58c23a5da",
+  "id": "20261202-shared-cpu-pool",
+  "baseRevision": "54eaae44529971d1c874da0489005e4bac23a1b0",
   "services": [
     "api-server",
     "admin",
@@ -9,58 +9,147 @@
     "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0015_shared_cpu_pool_readiness.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "以实际已成功发布的 FunASR ACK/VPC 版本为基准。本期仅切换通知传输，没有新增 SQL、任务或客户端 API 变更，不重跑已应用迁移。"
+      "reason": "复用既有节点池行，追加文档就绪、容量和排队标记。现有任务与迁移账本原样保留。"
     }
   },
   "configuration": {
     "mode": "candidate",
     "changes": [
       {
-        "key": "HUAHUO_MESSAGE_URL",
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_ENABLED",
         "operation": "add",
         "roles": [
-          "api-server"
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
         ],
-        "required": true,
-        "hasDefault": false
+        "required": false,
+        "hasDefault": true
       },
       {
-        "key": "SMS_FEISHU_WEBHOOK_URL",
-        "operation": "remove",
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_REGION_ID",
+        "operation": "add",
         "roles": [
-          "api-server"
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
         ],
         "required": false,
         "hasDefault": false
       },
       {
-        "key": "SMS_FEISHU_SIGNING_SECRET",
-        "operation": "remove",
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID",
+        "operation": "add",
         "roles": [
-          "api-server"
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
         ],
         "required": false,
         "hasDefault": false
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID",
+        "operation": "add",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_BASE_URL",
+        "operation": "add",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY",
+        "operation": "add",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS",
+        "operation": "add",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_STARTUP_SECONDS",
+        "operation": "add",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "FUNASR_IDLE_MS",
+        "operation": "change",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "PROCESSING_NODES_CLOUD_CONTROL_ENABLED",
+        "operation": "change",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
       }
     ],
     "reviewedFiles": [
       ".env.example",
       ".env.host.example",
       ".env.compose.local.example",
-      ".env.compose.cloud.example",
       "compose.yaml",
+      "deploy/k8s/config/common.env.example",
+      "deploy/k8s/config/worker.env.example",
       "src/config/config.ts",
-      "src/config/sms.ts",
-      "src/integrations/sms.ts",
-      "src/integrations/auth-messages.ts",
-      "scripts/init-local.mjs",
-      "deploy/k8s/config/api.env.example"
+      "src/config/document-ack.ts",
+      "src/config/processing-nodes.ts",
+      "src/config/document-parser-machine.ts",
+      "src/integrations/funasr-compute/config.ts"
     ],
-    "verifyFile": "scripts/release/changes/20261202-auth-notifications/verify-config.mjs"
+    "verifyFile": "scripts/release/changes/20261202-shared-cpu-pool/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {

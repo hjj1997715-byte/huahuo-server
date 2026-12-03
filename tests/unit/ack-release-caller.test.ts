@@ -16,7 +16,7 @@ const env = {
   ALIBABA_CLOUD_SECURITY_TOKEN: 'fixture',
 };
 
-function cloudResponse(status: 'passed' | 'deployed') {
+function cloudResponse(status: 'passed' | 'deployed', extra = {}) {
   return {
     call: async (action: string) => action === 'InvokeCommand' ? { InvokeId: invokeId } : {
       Invocation: { InvocationResults: { InvocationResult: [{
@@ -25,7 +25,7 @@ function cloudResponse(status: 'passed' | 'deployed') {
         InvokeId: invokeId,
         InvocationStatus: 'Success',
         ExitCode: 0,
-        Output: JSON.stringify({ version: 1, sha, status, digest }),
+        Output: JSON.stringify({ version: 1, sha, status, digest, ...extra }),
       }] } },
     },
   };
@@ -57,5 +57,21 @@ describe('ACK deployment result', () => {
   });
   it('keeps the ordinary Server failure code for the same marker', async () => {
     await expect(failedInvocation(failure, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+  });
+  it('accepts bounded current and previous reasons on a failed voiceprint build', async () => {
+    await expect(failedInvocation({...failure,stage:'build',reason:'apt',previousBuildSha:sha,previousBuildReason:'python-base'})).rejects.toMatchObject({
+      message:'TEST_ACK_VOICEPRINT_BUILD', buildReason:'apt', previousBuildSha:sha, previousBuildReason:'python-base',
+    });
+    for (const marker of [{...failure,reason:'apt'}, {...failure,stage:'build',reason:'untrusted'}, {...failure,previousBuildReason:'untrusted'},
+      {...failure,previousBuildSha:sha}, {...failure,previousBuildSha:'untrusted',previousBuildReason:'pip'}]) {
+      await expect(failedInvocation(marker)).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+    }
+  });
+  it('discloses a previous failure on a successful voiceprint retry only', async () => {
+    const voiceprint={...env,TEST_RELEASE_LANE:'voiceprint'};
+    const previous={previousBuildSha:'c'.repeat(40),previousBuildReason:'model'};
+    await expect(releaseAckImage(voiceprint,cloudResponse('deployed',previous))).resolves.toEqual({sha,digest,...previous});
+    await expect(releaseAckImage(env,cloudResponse('deployed',previous))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    await expect(releaseAckImage(voiceprint,cloudResponse('deployed',{reason:'model'}))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
   });
 });

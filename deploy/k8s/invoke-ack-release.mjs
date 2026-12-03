@@ -12,6 +12,7 @@ const TOTAL_TIMEOUT_MS = 87 * 60_000;
 const POLL_INTERVAL_MS = 5_000;
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const BUILD_REASONS = new Set(['apt', 'pip', 'python-base', 'model', 'acr-push', 'digest', 'other']);
 const { default: OpenApiClient } = createRequire(import.meta.url)('@alicloud/openapi-core');
 
 class VerificationError extends Error {}
@@ -62,30 +63,34 @@ function readInvocation(response, { instanceId, commandId }, invokeId) {
 }
 
 function readSuccess(item, sha, lane) {
-  const output = item.Output;
-  if (item.InvocationStatus !== 'Success' || item.ExitCode !== 0 || item.ErrorCode) {
-    if (lane === 'voiceprint' && item.InvocationStatus === 'Failed' && Number.isSafeInteger(item.ExitCode) && item.ExitCode !== 0
-      && (item.Dropped === undefined || item.Dropped === 0) && typeof output === 'string' && Buffer.byteLength(output) <= 4096) {
-      let marker;
-      try { marker = JSON.parse(output); } catch { fail('TEST_ACK_REMOTE_FAILED'); }
-      if (marker && Object.keys(marker).sort().join(',') === 'digest,sha,stage,status,version' && marker.version === 1
-        && marker.sha === sha && marker.status === 'failed' && ['build','authorization','rollout','preflight'].includes(marker.stage)
-        && (marker.digest === null || (typeof marker.digest === 'string' && DIGEST.test(marker.digest)))) {
-        const error = new VerificationError('TEST_ACK_VOICEPRINT_' + marker.stage.toUpperCase());
-        if (marker.digest) error.digest = marker.digest;
-        throw error;
-      }
-    }
-    fail('TEST_ACK_REMOTE_FAILED');
+  const succeeded = item.InvocationStatus === 'Success' && item.ExitCode === 0 && !item.ErrorCode;
+  const failureCode = succeeded ? 'TEST_ACK_OUTPUT_INVALID' : 'TEST_ACK_REMOTE_FAILED';
+  if (!succeeded && !(lane === 'voiceprint' && item.InvocationStatus === 'Failed' && Number.isSafeInteger(item.ExitCode) && item.ExitCode !== 0)) {
+    fail(failureCode);
   }
-  if ((item.Dropped !== undefined && item.Dropped !== 0) || typeof output !== 'string'
-    || Buffer.byteLength(output) > 4096) fail('TEST_ACK_OUTPUT_INVALID');
-  let marker;
-  try { marker = JSON.parse(output); } catch { fail('TEST_ACK_OUTPUT_INVALID'); }
-  if (!marker || typeof marker !== 'object' || Object.keys(marker).sort().join(',') !== 'digest,sha,status,version'
-    || marker.version !== 1 || marker.sha !== sha || marker.status !== 'deployed'
-    || typeof marker.digest !== 'string' || !DIGEST.test(marker.digest)) fail('TEST_ACK_OUTPUT_INVALID');
-  return { sha, digest: marker.digest };
+  if ((item.Dropped !== undefined && item.Dropped !== 0) || typeof item.Output !== 'string' || Buffer.byteLength(item.Output) > 4096) fail(failureCode);
+  let parsed;
+  try { parsed = JSON.parse(item.Output); } catch { fail(failureCode); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(failureCode);
+  const { reason, previousBuildSha, previousBuildReason, ...marker } = parsed;
+  if ((previousBuildReason === undefined) !== (previousBuildSha === undefined) ||
+    (previousBuildReason !== undefined && (lane !== 'voiceprint' || typeof previousBuildSha !== 'string' || !SHA.test(previousBuildSha) || !BUILD_REASONS.has(previousBuildReason))) ||
+    (reason !== undefined && (succeeded || marker.stage !== 'build' || !BUILD_REASONS.has(reason)))) fail(failureCode);
+  if (marker.version !== 1 || marker.sha !== sha) fail(failureCode);
+
+  if (!succeeded) {
+    if (Object.keys(marker).sort().join(',') !== 'digest,sha,stage,status,version' || marker.status !== 'failed' ||
+      !['build', 'authorization', 'rollout', 'preflight'].includes(marker.stage) ||
+      !(marker.digest === null || (typeof marker.digest === 'string' && DIGEST.test(marker.digest)))) fail(failureCode);
+    const error = new VerificationError('TEST_ACK_VOICEPRINT_' + marker.stage.toUpperCase());
+    if (marker.digest) error.digest = marker.digest;
+    if (reason) error.buildReason = reason;
+    if (previousBuildReason) Object.assign(error, { previousBuildSha, previousBuildReason });
+    throw error;
+  }
+  if (Object.keys(marker).sort().join(',') !== 'digest,sha,status,version' || marker.status !== 'deployed' ||
+    typeof marker.digest !== 'string' || !DIGEST.test(marker.digest)) fail(failureCode);
+  return { sha, digest: marker.digest, ...(previousBuildReason ? { previousBuildSha, previousBuildReason } : {}) };
 }
 
 export async function releaseAckImage(env = process.env, { call, now = () => performance.now(), wait = delay } = {}) {
@@ -132,14 +137,23 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { sha, digest } = await releaseAckImage();
+    const { sha, digest, previousBuildSha, previousBuildReason } = await releaseAckImage();
+    if (previousBuildReason) console.log('Previous failed build:', previousBuildSha, previousBuildReason);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `## Test ACK deployment passed\n\n- Test SHA: \`${sha}\`\n- Image digest: \`${digest}\`\n`);
+      `## Test ACK deployment passed\n\n- Test SHA: \`${sha}\`\n- Image digest: \`${digest}\`\n`
+      + (previousBuildReason ? `- Previous failed build step for \`${previousBuildSha}\`: \`${previousBuildReason}\`\n` : ''));
     console.log(JSON.stringify({ status: 'deployed', sha, digest }));
   } catch (error) {
     const code = error instanceof VerificationError ? error.message : 'TEST_ACK_VERIFICATION_FAILED';
     console.error(`::error::${code}`);
     if (error instanceof VerificationError && error.digest) console.error('Validated image digest:', error.digest);
+    if (error instanceof VerificationError && error.buildReason) console.error('Failed build step:', error.buildReason);
+    if (error instanceof VerificationError && error.previousBuildReason) console.error('Previous failed build:', error.previousBuildSha, error.previousBuildReason);
+    if (process.env.GITHUB_STEP_SUMMARY && error instanceof VerificationError && (error.buildReason || error.previousBuildReason)) {
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, `## Voiceprint release failed\n\n- Status: \`${code}\`\n`
+        + (error.buildReason ? `- Current failed build step: \`${error.buildReason}\`\n` : '')
+        + (error.previousBuildReason ? `- Previous failed build step for \`${error.previousBuildSha}\`: \`${error.previousBuildReason}\`\n` : ''));
+    }
     process.exitCode = 1;
   }
 }

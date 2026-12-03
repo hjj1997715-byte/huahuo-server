@@ -10,9 +10,9 @@ CONTROL = "deploy/k8s/voiceprint/"
 WORKFLOW = ".github/workflows/voiceprint-ci.yml"
 PLAN = "scripts/release/plan.json"
 FILES = {SERVICE + name for name in (
-    ".dockerignore", "Dockerfile", "MODEL-NOTICE", "README.md", "requirements.txt", "k8s.yaml",
+    ".dockerignore", "Dockerfile", "MODEL-NOTICE", "README.md", "requirements.txt", "requirements-linux.lock", "k8s.yaml",
     "app.py", "engine.py", "matching.py", "model_lock.py",
-    "test_app.py", "test_engine.py", "test_matching.py", "test_smoke.py",
+    "test_app.py", "test_build_sources.py", "test_engine.py", "test_matching.py", "test_smoke.py",
 )}
 
 

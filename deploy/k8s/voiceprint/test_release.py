@@ -32,7 +32,10 @@ if tool=="git":
     args=args[2:]
     if args[0]=="remote": print("git@github.com:kyriswu/huahuo-server.git")
     elif args[0]=="ls-remote": print(("b"*40 if scenario=="moved" else sha)+"\trefs/heads/test")
-    elif args[0]=="rev-parse": print(sha)
+    elif args[0]=="rev-parse": print("b"*40 if args[-1].endswith("^1") else sha)
+    elif args[:2]==["show","-s"]: print("b"*40+" "+"c"*40)
+    elif args[0]=="diff": sys.stdout.buffer.write(b"A\0services/voiceprint/app.py\0")
+    elif args[0]=="show": print("ARG VOICEPRINT_BUILD_SOURCE=official" if scenario=="beijing" else "FROM python:3.12")
     elif args[0] not in ("fetch","archive"): sys.exit(1)
 elif tool=="flock":
     pass
@@ -40,6 +43,11 @@ elif tool=="docker":
     if "build" in args:
         sys.stdin.buffer.read()
         assert repo+":voiceprint-"+sha in args
+        assert ("VOICEPRINT_BUILD_SOURCE=beijing" in args) == (scenario=="beijing")
+        if scenario=="pip":
+            print("#12 [runtime 3/5] RUN python -m pip install -r requirements.txt", file=sys.stderr)
+            print("#12 ERROR: process did not complete successfully: exit code: 1", file=sys.stderr)
+            sys.exit(1)
         pathlib.Path(args[args.index("--metadata-file")+1]).write_text(json.dumps({"containerimage.digest":digest})); record("build")
     elif "imagetools" in args: print("Name: image\nMediaType: manifest\nDigest: "+("sha256:"+ "0"*64 if scenario=="bad_digest" else digest))
     else: sys.exit(1)
@@ -135,7 +143,48 @@ class ReleaseTest(unittest.TestCase):
     def test_inspect_failure_has_no_confirmed_digest(self):
         result = self.invoke("release-from-node01.sh", SHA, "bad_digest")
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(json.loads(result.stdout), {"version":1,"sha":SHA,"status":"failed","stage":"build","digest":None})
+        self.assertEqual(json.loads(result.stdout), {"version":1,"sha":SHA,"status":"failed","stage":"build","digest":None,"reason":"digest"})
+
+    def test_retry_recovers_prior_legacy_error_for_same_sha_and_still_builds(self):
+        state=self.root/"state"/"voiceprint"
+        state.mkdir(parents=True)
+        legacy={"version":1,"sha":SHA,"status":"failed","stage":"build","digest":None}
+        (state/f"verify.{SHA}.abcdef").write_text('#5 [model 3/3] RUN python /tmp/model_lock.py /opt/model.onnx\n'
+            '#5 ERROR: private output excluded from receipts\n'+json.dumps(legacy)+'\n')
+        current=self.invoke("release-from-node01.sh", SHA, "pip")
+        self.assertNotEqual(current.returncode,0)
+        self.assertEqual(json.loads(current.stdout),dict(legacy,reason="pip",previousBuildSha=SHA,previousBuildReason="model"))
+        retry=self.invoke("release-from-node01.sh", SHA, "beijing")
+        self.assertEqual(retry.returncode,0,retry.stderr)
+        self.assertEqual(json.loads(retry.stdout),{"version":1,"sha":SHA,"status":"deployed","digest":DIGEST,"previousBuildSha":SHA,"previousBuildReason":"pip"})
+
+    def test_first_parent_fallback_labels_the_actual_previous_build(self):
+        state=self.root/"state"/"voiceprint"
+        state.mkdir(parents=True)
+        for sha in ("b"*40, "c"*40):
+            legacy={"version":1,"sha":sha,"status":"failed","stage":"build","digest":None}
+            (state/f"verify.{sha}.abcdef").write_text('#5 ERROR: failed to push image\n'+json.dumps(legacy)+'\n')
+        retry=self.invoke("release-from-node01.sh", SHA, "beijing")
+        self.assertEqual(retry.returncode,0,retry.stderr)
+        self.assertEqual(json.loads(retry.stdout),{"version":1,"sha":SHA,"status":"deployed","digest":DIGEST,
+            "previousBuildSha":"b"*40,"previousBuildReason":"acr-push"})
+
+    def test_read_only_build_classification_requires_a_failed_step(self):
+        name=f"verify.{SHA}.abcdef"
+        path=self.root/name
+        for log,expected in [
+            ("#12 [runtime 1/3] RUN apt-get update\n#12 ERROR: exit code: 100","apt"),
+            ("#2 [internal] load metadata for docker.io/library/python:3.12-slim\n#2 ERROR: timeout","python-base"),
+            ("ERROR: failed to solve: failed to push private-registry/redacted","acr-push"),
+            ("#2 [internal] load metadata for docker.io/library/python:3.12\n#2 DONE\n#3 ERROR: timeout","other"),
+            ("#2 [model 1/2] RUN python model_lock.py x\n#2 ERROR: context canceled","other"),
+        ]:
+            path.write_text(log)
+            args=["python3","-I",str(SCRIPTS/"classify-build.py"),"current",str(self.root),SHA,name]
+            self.assertEqual(subprocess.check_output(args,text=True).strip(),expected)
+            self.assertEqual(path.read_text(),log)
+        path.write_text('{"version":1,"sha":"wrong","status":"failed","stage":"build","digest":null}\n')
+        self.assertEqual(subprocess.check_output(["python3","-I",str(SCRIPTS/"classify-build.py"),"previous",str(self.root),SHA],text=True).strip(),"none")
 
     def test_build_survives_denied_cluster_or_placement(self):
         for scenario, stage in (("denied","authorization"),("missing","authorization"),("wrong_arch","preflight")):

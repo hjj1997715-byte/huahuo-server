@@ -11,12 +11,22 @@ stage=preflight
 confirmed_digest=null
 scratch=
 log_path=
+previous_field=
+reason=
 finish() {
   local rc=$? receipt
   trap - EXIT
   set +e
   if ((rc != 0)); then
-    printf -v receipt '{"version":1,"sha":"%s","status":"failed","stage":"%s","digest":%s}' "$sha" "$stage" "$confirmed_digest"
+    local reason_field=
+    if [[ $stage == build && -n $log_path ]]; then
+      if [[ -z $reason ]]; then
+        reason=$(python3 -I "$control_dir/classify-build.py" current "$state_dir" "$sha" "${log_path##*/}") || reason=other
+      fi
+      case "$reason" in apt|pip|python-base|model|acr-push|digest|other) ;; *) reason=other ;; esac
+      printf -v reason_field ',"reason":"%s"' "$reason"
+    fi
+    printf -v receipt '{"version":1,"sha":"%s","status":"failed","stage":"%s","digest":%s%s%s}' "$sha" "$stage" "$confirmed_digest" "$reason_field" "$previous_field"
     printf '%s\n' "$receipt" >&3
     [[ -z "$log_path" ]] || printf '%s\n' "$receipt" >>"$log_path"
   fi
@@ -39,6 +49,16 @@ manifest=$control_dir/k8s.yaml
 mkdir -p -- "$state_dir"
 exec 9>"$state_dir/deploy.lock"
 flock -w 60 9 || fail 'another voiceprint deployment is running'
+remember_previous_build() {
+  local previous_sha=$1 previous_reason
+  [[ "$previous_sha" =~ ^[a-f0-9]{40}$ ]] || return 0
+  previous_reason=$(python3 -I "$control_dir/classify-build.py" previous "$state_dir" "$previous_sha") || return 0
+  case "$previous_reason" in
+    apt|pip|python-base|model|acr-push|digest|other)
+      printf -v previous_field ',"previousBuildSha":"%s","previousBuildReason":"%s"' "$previous_sha" "$previous_reason" ;;
+  esac
+}
+remember_previous_build "$sha"
 scratch=$(mktemp -d "$state_dir/run.XXXXXX")
 log_path=$(mktemp "$state_dir/verify.$sha.XXXXXX")
 exec >"$log_path" 2>&1
@@ -56,6 +76,10 @@ verify_tip() {
 verify_tip
 git_source fetch --quiet --no-tags --no-write-fetch-head origin '+refs/heads/test:refs/voiceprint-release/test'
 [[ "$(git_source rev-parse --verify refs/voiceprint-release/test)" == "$sha" ]] || fail 'source tip changed while fetching'
+if [[ -z "$previous_field" ]] && [[ "$(python3 -I "$control_dir/../test-release-scope.py" "$source_dir" "$sha")" == voiceprint ]]; then
+  # Look back exactly one first parent when fixing an independent voiceprint merge.
+  if parent_sha=$(git_source rev-parse --verify "${sha}^1"); then remember_previous_build "$parent_sha"; fi
+fi
 
 need_access() {
   if ! k auth can-i "$1" "$2" --quiet; then
@@ -76,11 +100,18 @@ stage=build
 tag=$repository:voiceprint-$sha
 digest_path=$state_dir/$sha-$build_arch.digest
 if [[ -s "$digest_path" ]]; then
+  reason=digest
   read -r digest <"$digest_path"
 else
+  build_args=(--progress=plain)
+  # Only use the reviewed Beijing sources on revisions that declare this contract.
+  if git_source show "${sha}:services/voiceprint/Dockerfile" | grep -Fx 'ARG VOICEPRINT_BUILD_SOURCE=official' >/dev/null; then
+    build_args+=(--build-arg VOICEPRINT_BUILD_SOURCE=beijing)
+  fi
   git_source archive --format=tar "${sha}:services/voiceprint" |
     docker buildx build --platform "$platform" --label "org.opencontainers.image.revision=$sha" \
-      --tag "$tag" --push --metadata-file "$scratch/build.json" -
+      "${build_args[@]}" --tag "$tag" --push --metadata-file "$scratch/build.json" -
+  reason=digest
   digest=$(jq -er '."containerimage.digest" | strings | select(test("^sha256:[0-9a-f]{64}$"))' "$scratch/build.json")
   printf '%s\n' "$digest" >"$scratch/digest"
   mv -- "$scratch/digest" "$digest_path"
@@ -134,4 +165,4 @@ for ((attempt=0; attempt<144; attempt++)); do
   sleep 5
 done
 ((attempt < 144)) || fail 'rollout or startup authentication probe failed to become ready'
-printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"}\n' "$sha" "$digest" >&3
+printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"%s}\n' "$sha" "$digest" "$previous_field" >&3

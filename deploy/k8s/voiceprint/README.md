@@ -32,4 +32,16 @@ bash deploy/k8s/voiceprint/bootstrap-from-node01.sh PERMANENT_POOL_ID
 
 失败回执的 `status` 为 `failed`，`stage` 为 `preflight`、`build`、`authorization` 或 `rollout`。ACR 复核前 `digest` 为 `null`。全部失败以非零状态退出；Node01 私有日志记录已脱敏的同一回执。
 
+### 构建诊断与重试
+
+下列命令适用于有权读取 Node01 私有发布日志的运维会话。在受审控制代码目录中执行，将环境变量 `TEST_SHA` 设为完整业务提交 SHA。
+
+```sh
+python3 -I deploy/k8s/voiceprint/classify-build.py previous "${HUAHUO_TEST_ACK_STATE_DIR:-/var/lib/huahuo-test-ack}/voiceprint" "$TEST_SHA"
+```
+
+工具只读同一 SHA 最近一次已结束的构建失败日志，输出 `apt`、`pip`、`python-base`、`model`、`acr-push`、`digest`、`other` 或 `none`。这些值指失败的构建步骤。`other` 表示日志证据不足，`none` 表示没有可归属到该提交的已完成构建失败记录。
+
+从受保护 `main` 手动运行 `Test server release` 会在原 Node01 正常重试该测试分支头。它先查本提交的失败记录。没有记录且本次为纯声纹的两父合并时，再查第一父提交。终态回执中的 `previousBuildSha` 和 `previousBuildReason` 成对给出，当前构建再次失败时另有 `reason`。Dockerfile 明确声明 `ARG VOICEPRINT_BUILD_SOURCE=official` 时，Node01 向该提交传入固定的 `beijing` 构建参数。
+
 本地运行 `python3 -B deploy/k8s/voiceprint/test_release.py` 验证缺部署权限时仍保留已复核的构建结果、幂等发版、首发 RBAC 资源范围与启动探针行为。

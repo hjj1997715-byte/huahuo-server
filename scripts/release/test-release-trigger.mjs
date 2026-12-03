@@ -19,6 +19,16 @@ const controlFiles = new Set([
 const noApplicationChange = path => controlFiles.has(path) || path.startsWith('docs/') || path.startsWith('.agents/skills/')
   || path.startsWith('deploy/k8s/')
   || ['.github/CODEOWNERS', '.gitignore', 'AGENTS.md'].includes(path);
+const voiceprintFiles = new Set([
+  '.dockerignore', 'Dockerfile', 'MODEL-NOTICE', 'README.md', 'requirements.txt', 'k8s.yaml',
+  'app.py', 'engine.py', 'matching.py', 'model_lock.py',
+  'test_app.py', 'test_engine.py', 'test_matching.py', 'test_smoke.py',
+].map(name => 'services/voiceprint/' + name));
+
+function independentVoiceprintChange({ filename, previous_filename = filename }) {
+  if (voiceprintFiles.has(filename)) return voiceprintFiles.has(previous_filename);
+  return filename.startsWith('docs/') && previous_filename.startsWith('docs/');
+}
 
 /** Read merged-PR changes, including rename sources; never run test code/artifacts. */
 export async function testReleaseIntent(context, read) {
@@ -42,10 +52,12 @@ export async function testReleaseIntent(context, read) {
     if (batch.length < 100) break;
   }
   if (files.length !== pr.changed_files || files.some(file => typeof file.filename !== 'string'
+    || (file.status === 'renamed' && !file.previous_filename)
     || (file.previous_filename !== undefined && typeof file.previous_filename !== 'string'))) fail('TEST_RELEASE_FILE_LIST_INCOMPLETE');
   const paths = files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]);
   if (paths.includes('scripts/release/plan.json')) return { deploy: true, reason: 'reviewed-release-plan' };
   if (paths.every(noApplicationChange)) return { deploy: false, reason: 'no-application-change' };
+  if (files.every(independentVoiceprintChange)) return { deploy: false, reason: 'independent-voiceprint-service' };
   fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
 }
 export async function resolveTestReleaseTrigger(context, token, fetchImpl = fetch) {
@@ -90,7 +102,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       `Test candidate: ${result.targetSha}\n\n${result.deploy ? 'CI/source verified; entering the existing five-stage release.'
         : result.reason === 'release-prerequisites-required'
           ? 'Candidate review passed; this project has unmet release prerequisites. No cloud credentials or deployment command requested.'
-          : 'No application change; no cloud command or deployment executed.'}\n`);
+          : result.reason === 'independent-voiceprint-service'
+            ? 'Independent voiceprint service changes; Server deployment skipped.'
+            : 'No application change; no cloud command or deployment executed.'}\n`);
   } catch (error) {
     console.error(JSON.stringify({ status: 'failed', code: /^TEST_RELEASE_[A-Z_]+$/.test(error?.message) ? error.message : 'TEST_RELEASE_TRIGGER_FAILED' }));
     process.exitCode = 1;

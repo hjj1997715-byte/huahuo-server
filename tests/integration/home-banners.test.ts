@@ -101,8 +101,8 @@ it('requires trusted App identity, a valid admin session and CSRF, and rejects i
 });
 
 it('stores selected image bytes with OSS and signs published URLs; failed and stale edits preserve the previous image', async () => {
-  const imageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
-  const bytes = Buffer.from(imageBase64, 'base64');
+  const bytes = await readFile(new URL('../fixtures/home-banners/350x130.png', import.meta.url));
+  const imageBase64 = bytes.toString('base64');
   const key = `uploads/home-banners/${uploadedId}/${createHash('sha256').update(bytes).digest('hex')}.png`;
   const put = vi.spyOn(OSS.prototype, 'put').mockImplementation(async (...args: unknown[]) => {
     expect(args[0]).toBe(key);
@@ -117,6 +117,10 @@ it('stores selected image bytes with OSS and signs published URLs; failed and st
   try {
     expect((await submit({}, { ...auth, 'x-csrf-token': 'invalid' })).statusCode).toBe(403);
     expect((await submit({ imageBase64: Buffer.from('<svg/>').toString('base64') })).statusCode).toBe(400);
+    const wrongSize = await readFile(new URL('../fixtures/home-banners/700x260.png', import.meta.url), 'base64');
+    const rejected = await submit({ imageBase64: wrongSize });
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json().error.code).toBe('HOME_BANNER_IMAGE_DIMENSIONS_INVALID');
     expect((await submit({ img_url: card.img_url })).statusCode).toBe(400);
     expect(put).not.toHaveBeenCalled();
     const created = await submit();

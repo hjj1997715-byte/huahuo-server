@@ -1,20 +1,105 @@
 import { Alert, Button, Drawer, Empty, Form, Input, InputNumber, Select, Skeleton, Switch, Tag } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import type { BannerInput, BannerRow } from '../../src/modules/home-banners/model';
-import { maxBannerImageBytes } from '../../src/modules/home-banners/image-limits';
+import { bannerImageHeight, bannerImageWidth, maxBannerImageBytes } from '../../src/modules/home-banners/image-limits';
 import { AdminApiError, adminRequest } from './session';
 
 const path = 'home-banners';
+const imageSize = `${bannerImageWidth} × ${bannerImageHeight} 像素`;
 const errorMessages: Record<string, string> = {
   HOME_BANNER_IMAGE_URL_INVALID: '请输入有效的 HTTPS 图片地址。',
   HOME_BANNER_TARGET_INVALID: '请检查跳转地址。App 内页面使用 huahuoai://，网页使用 HTTPS。',
   HOME_BANNER_REVISION_CONFLICT: '这张轮播图已被修改，请重新加载后再编辑。',
   HOME_BANNER_IMAGE_FORMAT_INVALID: '请选择 JPEG、PNG 或 WebP 图片。',
+  HOME_BANNER_IMAGE_DIMENSIONS_INVALID: `图片尺寸必须为 ${imageSize}。`,
   HOME_BANNER_IMAGE_TOO_LARGE: '图片超过 5 MB，请重新选择。',
   HOME_BANNER_IMAGE_UPLOAD_FAILED: '图片上传到 OSS 失败，本次修改尚未保存。请重试。',
   HOME_BANNER_OSS_UNAVAILABLE: '后台尚未配置可用的 OSS 图片存储。可以先使用 HTTPS 图片地址。',
 };
 type Notice = { type: 'error' | 'success'; text: string };
+type BannerFormValues = Omit<BannerInput, 'revision'> & { imageFiles?: File[] };
+
+function validateImageDimensions(src: string) {
+  return new Promise<void>((resolve, reject) => {
+    const image = new Image();
+    image.referrerPolicy = 'no-referrer';
+    const timer = window.setTimeout(() => {
+      image.removeAttribute('src');
+      reject(new Error('读取图片超时，请检查图片后重试。'));
+    }, 15000);
+    image.onerror = () => {
+      window.clearTimeout(timer);
+      reject(new Error('无法读取图片，请检查图片文件或地址。'));
+    };
+    image.onload = () => {
+      window.clearTimeout(timer);
+      if (image.naturalWidth === bannerImageWidth && image.naturalHeight === bannerImageHeight) resolve();
+      else reject(new Error(`当前图片为 ${image.naturalWidth} × ${image.naturalHeight} 像素，要求为 ${imageSize}。`));
+    };
+    image.src = src;
+  });
+}
+
+function validateImageAddress(address: string) {
+  let source: URL;
+  try { source = new URL(address); } catch { throw new Error(errorMessages.HOME_BANNER_IMAGE_URL_INVALID); }
+  if (source.protocol !== 'https:' || source.username || source.password) throw new Error(errorMessages.HOME_BANNER_IMAGE_URL_INVALID);
+  return validateImageDimensions(source.href);
+}
+
+async function validateImageFiles(_: unknown, files?: File[]) {
+  if (!files?.length) return;
+  if (files.length > 1) throw new Error('请每次选择一张图片。');
+  const file = files[0]!;
+  if (!file.size || file.size > maxBannerImageBytes) throw new Error('请选择非空且不超过 5 MB 的图片。');
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const signature = String.fromCharCode(...header);
+  let mime: string;
+  if (signature.startsWith('\x89PNG\r\n\x1a\n')) mime = 'image/png';
+  else if (signature.startsWith('\xff\xd8\xff')) mime = 'image/jpeg';
+  else if (signature.startsWith('RIFF') && signature.slice(8) === 'WEBP') mime = 'image/webp';
+  else throw new Error(errorMessages.HOME_BANNER_IMAGE_FORMAT_INVALID);
+  await validateImageDimensions(`data:${mime};base64,${await readImage(file)}`);
+}
+
+interface ImagePickerProps {
+  id?: string;
+  value?: File[];
+  onChange?: (files: File[]) => void;
+  disabled: boolean;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
+}
+
+function ImagePicker({ value, onChange, disabled, ...inputProps }: ImagePickerProps) {
+  const [dragging, setDragging] = useState(false);
+  return <>
+    <label className={`relative flex min-h-20 items-center justify-center rounded-lg border border-dashed px-3 py-4 text-center focus-within:outline-2 focus-within:outline-console-accent ${dragging ? 'border-console-accent bg-console-accent-soft' : 'border-console-muted'}`}
+      onDragOver={event => {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = disabled ? 'none' : 'copy';
+        setDragging(!disabled);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={event => {
+        event.preventDefault();
+        setDragging(false);
+        if (!disabled && event.dataTransfer.files.length) onChange?.(Array.from(event.dataTransfer.files));
+      }}>
+      <span aria-hidden="true">{dragging ? '松开以选择图片' : '将图片拖到这里，或点击选择'}</span>
+      <input {...inputProps} type="file" accept="image/jpeg,image/png,image/webp" disabled={disabled}
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
+        onChange={event => {
+          if (event.target.files?.length) onChange?.(Array.from(event.target.files));
+          event.target.value = '';
+        }} />
+    </label>
+    {!!value?.length && <div className="mt-1 flex items-center gap-2">
+      <span className="min-w-0 break-all">{value.map(file => file.name).join('、')}</span>
+      <Button type="link" disabled={disabled} onClick={() => onChange?.([])}>取消选图</Button>
+    </div>}
+  </>;
+}
 
 function newBannerId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -29,7 +114,7 @@ function newBannerId() {
 function readImage(file: File) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('IMAGE_READ_FAILED'));
+    reader.onerror = () => reject(new Error('无法读取图片，请重新选图。'));
     reader.onload = () => {
       const data = String(reader.result);
       resolve(data.slice(data.indexOf(',') + 1));
@@ -55,8 +140,9 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const [loadFailed, setLoadFailed] = useState(false);
-  const [imageFile, setImageFile] = useState<File>();
-  const fileInput = useRef<HTMLInputElement>(null);
+  const editorGeneration = useRef(0);
+  const openGeneration = editorGeneration.current;
+  useEffect(() => () => { editorGeneration.current += 1; }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -78,7 +164,6 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
 
   function edit(item?: BannerRow) {
     setNotice(undefined);
-    setImageFile(undefined);
     const last = items?.at(-1)?.sortOrder ?? 0;
     setEditing(item ?? {
       id: newBannerId(), revision: 0, title: '', img_url: '', type: 'scheme', url: '',
@@ -86,17 +171,29 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
     });
   }
 
+  function closeEditor() {
+    editorGeneration.current += 1;
+    setEditing(undefined);
+  }
+
   async function save(id: string, input: BannerInput, file?: File) {
     setSaving(true);
     setNotice(undefined);
     try {
       const { img_url, ...fields } = input;
+      if (!file && editing && img_url !== editing.img_url) {
+        try { await validateImageAddress(img_url); }
+        catch (error) {
+          setNotice({ type: 'error', text: error instanceof Error ? error.message : '无法读取图片。' });
+          return;
+        }
+      }
       const image = file ? { imageBase64: await readImage(file) } : { img_url };
       await adminRequest<BannerRow>(`${path}/${id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
         body: JSON.stringify({ ...fields, ...image }),
       });
-      setEditing(undefined);
+      closeEditor();
       setNotice({ type: 'success', text: input.enabled ? '已保存，首页列表已更新。' : '已保存为下架状态。' });
       reload();
     } catch (error) {
@@ -114,7 +211,9 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
 
   return <section className="grid min-w-0 gap-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <h1 className="text-xl font-semibold">首页轮播图</h1>
+      <div><h1 className="text-xl font-semibold">首页轮播图</h1>
+        <p className="mt-1 text-sm text-console-muted">图片尺寸为 {imageSize}。</p>
+      </div>
       <div className="flex gap-2">
         <Button disabled={saving} onClick={() => { setNotice(undefined); reload(); }}>重新加载</Button>
         <Button type="primary" disabled={!items || saving} onClick={() => edit()}>新增轮播图</Button>
@@ -139,33 +238,27 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
             <Button disabled={saving} onClick={() => toggle(item)}>{item.enabled ? '下架' : '上架'}</Button></div>
         </li>)}</ul>}
     </div>
-    <Drawer title={editing?.revision ? '编辑轮播图' : '新增轮播图'} open={!!editing} onClose={() => { if (!saving) setEditing(undefined); }}>
-      {editing && <Form key={editing.id} layout="vertical" initialValues={editing} disabled={saving}
-        onFinish={(values: Omit<BannerInput, 'revision'>) => void save(editing.id, { ...values, revision: editing.revision }, imageFile)}>
+    <Drawer title={editing?.revision ? '编辑轮播图' : '新增轮播图'} open={!!editing} onClose={() => { if (!saving) closeEditor(); }}>
+      {editing && <Form<BannerFormValues> key={editing.id} layout="vertical" initialValues={editing} disabled={saving}
+        onFinish={({ imageFiles, ...values }) => {
+          if (editorGeneration.current === openGeneration) void save(editing.id, { ...values, revision: editing.revision }, imageFiles?.[0]);
+        }}>
         {notice && <div className="mb-4"><Alert type={notice.type} title={notice.text} showIcon /></div>}
         <Form.Item name="title" label="标题" rules={[{ required: true, whitespace: true, message: '请输入标题' }]}>
           <Input maxLength={120} />
         </Form.Item>
-        <Form.Item label="本地图片" htmlFor="banner-file" extra="JPEG、PNG 或 WebP，最大 5 MB。保存时上传到 OSS。">
-          <input id="banner-file" type="file" ref={fileInput} accept="image/jpeg,image/png,image/webp" disabled={saving}
-            onChange={event => {
-              const file = event.target.files?.[0];
-              if (file && (file.size === 0 || file.size > maxBannerImageBytes)) {
-                event.target.value = '';
-                setImageFile(undefined);
-                setNotice({ type: 'error', text: '请选择非空且不超过 5 MB 的图片。' });
-                return;
-              }
-              setNotice(undefined);
-              setImageFile(file);
-            }} />
-          {imageFile && <Button type="link" onClick={() => {
-            if (fileInput.current) fileInput.current.value = '';
-            setImageFile(undefined);
-          }}>取消选图</Button>}
+        <Form.Item name="imageFiles" label="本地图片" rules={[{ validator: validateImageFiles }]}
+          extra={`${imageSize}，JPEG、PNG 或 WebP，最大 5 MB。点击保存后上传。`}>
+          <ImagePicker disabled={saving} />
         </Form.Item>
-        <Form.Item name="img_url" label="图片地址" rules={imageFile ? [] : [{ required: true, pattern: /^https:\/\//, message: '请选择本地图片或输入 HTTPS 图片地址' }]}>
-          <Input disabled={saving || !!imageFile} maxLength={4096} placeholder="也可填写现有 HTTPS 图片地址" />
+        <Form.Item noStyle shouldUpdate={(previous, next) => previous.imageFiles !== next.imageFiles}>
+          {({ getFieldValue }) => {
+            const hasFile = !!getFieldValue('imageFiles')?.length;
+            return <Form.Item name="img_url" label="图片地址" dependencies={['imageFiles']}
+              rules={hasFile ? [] : [{ required: true, pattern: /^https:\/\//, message: '请选择本地图片或输入 HTTPS 图片地址。' }]}>
+              <Input disabled={saving || hasFile} maxLength={4096} placeholder="也可填写现有 HTTPS 图片地址" />
+            </Form.Item>;
+          }}
         </Form.Item>
         <Form.Item name="type" label="跳转类型"><Select options={[{ value: 'scheme', label: 'App 内页面' }, { value: 'h5', label: 'H5 网页' }]} /></Form.Item>
         <Form.Item name="url" label="跳转地址" rules={[{ required: true, whitespace: true, message: '请输入跳转地址' }]}>

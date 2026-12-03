@@ -1,11 +1,29 @@
 #!/usr/bin/env bash
-# Installed with the reviewed manifest in the host-owned control directory.
+# Invoked from the protected main control archive on the test Node01.
 set -euo pipefail
 umask 077
 
 fail() { printf 'voiceprint: %s\n' "$*" >&2; exit 1; }
 [[ $# == 1 && "$1" =~ ^[a-f0-9]{40}$ ]] || fail 'expected one full lowercase Git SHA'
 sha=$1
+exec 3>&1
+stage=preflight
+confirmed_digest=null
+scratch=
+log_path=
+finish() {
+  local rc=$? receipt
+  trap - EXIT
+  set +e
+  if ((rc != 0)); then
+    printf -v receipt '{"version":1,"sha":"%s","status":"failed","stage":"%s","digest":%s}' "$sha" "$stage" "$confirmed_digest"
+    printf '%s\n' "$receipt" >&3
+    [[ -z "$log_path" ]] || printf '%s\n' "$receipt" >>"$log_path"
+  fi
+  [[ -z "$scratch" ]] || rm -rf -- "$scratch"
+  exit "$rc"
+}
+trap finish EXIT
 namespace=ns-applications
 name=huahuo-voiceprint
 pool_key=alibabacloud.com/nodepool-id
@@ -15,20 +33,13 @@ repository=${HUAHUO_TEST_ACR_REPOSITORY:?Set the existing Server ACR repository}
 control_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 state_dir=${HUAHUO_TEST_ACK_STATE_DIR:-/var/lib/huahuo-test-ack}/voiceprint
 manifest=$control_dir/k8s.yaml
-[[ -f "$manifest" ]] || fail 'install the reviewed k8s.yaml alongside this script'
+[[ -f "$manifest" ]] || fail 'protected control archive is missing k8s.yaml'
 [[ "$repository" =~ ^huahuoai-docker-hub-registry-vpc\.cn-beijing\.cr\.aliyuncs\.com/[a-z0-9._-]+/[a-z0-9._-]+$ ]] || fail 'expected the Beijing ACR VPC repository'
 
 mkdir -p -- "$state_dir"
 exec 9>"$state_dir/deploy.lock"
 flock -w 60 9 || fail 'another voiceprint deployment is running'
 scratch=$(mktemp -d "$state_dir/run.XXXXXX")
-forward_pid=
-cleanup() {
-  if [[ -n "$forward_pid" ]]; then kill "$forward_pid" 2>/dev/null || true; wait "$forward_pid" 2>/dev/null || true; fi
-  rm -rf -- "$scratch"
-}
-trap cleanup EXIT
-exec 3>&1
 log_path=$(mktemp "$state_dir/verify.$sha.XXXXXX")
 exec >"$log_path" 2>&1
 
@@ -38,7 +49,7 @@ case "$(git_source remote get-url origin)" in
   https://github.com/kyriswu/huahuo-server|https://github.com/kyriswu/huahuo-server.git|git@github.com:kyriswu/huahuo-server.git|ssh://git@github.com/kyriswu/huahuo-server.git) ;;
   *) fail 'unexpected source repository';;
 esac
-# The fixed command is reserved for the protected workflow that checks exact-SHA push CI.
+# The outer Node01 runner already verified the successful exact-SHA test push CI.
 verify_tip() {
   [[ "$(git_source ls-remote --exit-code origin refs/heads/test)" == "$sha"$'\t'refs/heads/test ]] || fail 'test branch tip changed'
 }
@@ -46,80 +57,81 @@ verify_tip
 git_source fetch --quiet --no-tags --no-write-fetch-head origin '+refs/heads/test:refs/voiceprint-release/test'
 [[ "$(git_source rev-parse --verify refs/voiceprint-release/test)" == "$sha" ]] || fail 'source tip changed while fetching'
 
-# Only an active, schedulable node actually hosting a ready API/Worker counts.
-# Validate the repository against both running Server Deployments on the chosen context.
+need_access() {
+  if ! k auth can-i "$1" "$2" --quiet; then
+    stage=authorization
+    printf 'voiceprint preflight: missing %s %s on test ACK; see bootstrap prerequisites.\n' "$1" "$2" >&2
+    return 1
+  fi
+}
+platform=${HUAHUO_TEST_BUILD_PLATFORM:?Expected a platform from the fixed Node01 runner}
+[[ "$platform" =~ ^linux/(arm64|amd64)$ ]] || fail 'unsupported host-configured build platform'
+build_arch=${platform#linux/}
 for role in api worker; do
-  k rollout status "deployment/huahuo-$role" --timeout=60s
-  k get deployment "huahuo-$role" -o json | jq -e --arg role "$role" --arg prefix "$repository@sha256:" '
-    [.spec.template.spec.containers[] | select(.name==$role) | .image | startswith($prefix)] == [true]' >/dev/null
-  k get pods -l "app.kubernetes.io/name=huahuo-server,app.kubernetes.io/component=$role" -o json |
-    jq -er '[.items[] | select(.metadata.deletionTimestamp==null and .status.phase=="Running")
-      | select(any(.status.conditions[]?; .type=="Ready" and .status=="True")) | .spec.nodeName]
-      | select(length>0) | unique[]' >"$scratch/$role.nodes"
+  need_access get "deployment.apps/huahuo-$role"
+  k get deployment "huahuo-$role" -o json | jq -e --arg role "$role" --arg prefix "$repository@sha256:" --arg arch "$build_arch" '
+    .status.availableReplicas>0 and (.spec.template.spec.nodeSelector["kubernetes.io/arch"] // $arch)==$arch and [.spec.template.spec.containers[] | select(.name==$role) | .image | startswith($prefix)] == [true]' >/dev/null
 done
-sort -u "$scratch/api.nodes" "$scratch/worker.nodes" >"$scratch/nodes"
-while IFS= read -r node; do
-  k get node "$node" -o json | jq -er --arg key "$pool_key" '
-    select(.spec.unschedulable!=true and any(.status.conditions[]?; .type=="Ready" and .status=="True"))
-    | select(all(.spec.taints[]?; .effect!="NoSchedule" and .effect!="NoExecute"))
-    | [.metadata.labels[$key],.metadata.labels["kubernetes.io/arch"],.metadata.labels["kubernetes.io/os"]]
-    | select(all(.[]; type=="string" and length>0)) | @tsv'
-done <"$scratch/nodes" | sort -u >"$scratch/target"
-[[ $(wc -l <"$scratch/target") -eq 1 ]] || fail 'API and Worker must identify a single eligible pool and architecture'
-IFS=$'\t' read -r pool arch os <"$scratch/target"
-[[ "$pool" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$ && "$os" == linux && "$arch" =~ ^(arm64|amd64)$ ]] || fail 'unsupported business node labels'
-for workload in funasr-cpu docling-cpu; do
-  demand_pool=$(k get deployment "$workload" -o json | jq -er --arg key "$pool_key" '.spec.template.spec.nodeSelector[$key] | strings | select(length>0)')
-  [[ "$pool" != "$demand_pool" ]] || fail 'API/Worker are on an on-demand inference node pool'
-done
-
+stage=build
 tag=$repository:voiceprint-$sha
-digest_path=$state_dir/$sha-$arch.digest
+digest_path=$state_dir/$sha-$build_arch.digest
 if [[ -s "$digest_path" ]]; then
   read -r digest <"$digest_path"
 else
   git_source archive --format=tar "${sha}:services/voiceprint" |
-    docker buildx build --platform "linux/$arch" --label "org.opencontainers.image.revision=$sha" \
+    docker buildx build --platform "$platform" --label "org.opencontainers.image.revision=$sha" \
       --tag "$tag" --push --metadata-file "$scratch/build.json" -
   digest=$(jq -er '."containerimage.digest" | strings | select(test("^sha256:[0-9a-f]{64}$"))' "$scratch/build.json")
   printf '%s\n' "$digest" >"$scratch/digest"
   mv -- "$scratch/digest" "$digest_path"
 fi
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'invalid build digest'
-[[ "$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')" == "$digest" ]] || fail 'tag and recorded digest disagree'
+docker buildx imagetools inspect "$tag" >"$scratch/inspect"
+remote_digest=$(awk '/^Digest:/ && !seen {print $2; seen=1}' "$scratch/inspect")
+[[ "$remote_digest" == "$digest" ]] || fail 'tag and recorded digest disagree'
+printf -v confirmed_digest '"%s"' "$digest"
 image=$repository@$digest
+printf 'Verified immutable voiceprint image %s\n' "$image"
+stage=preflight
 verify_tip
+stage=authorization
+for resource in "deployment.apps/$name" "service/$name" "networkpolicy.networking.k8s.io/$name"; do
+  need_access get "$resource"; need_access patch "$resource"
+  if ! k get "$resource" -o name >/dev/null; then
+    printf 'voiceprint preflight: missing bootstrap object %s.\n' "$resource" >&2
+    exit 1
+  fi
+done
+stage=preflight
+# Bootstrap verified this pool against actual ready API/Worker nodes, the
+# permanent-pool inventory and the on-demand taint. Daily releases preserve it.
+k get deployment "$name" -o json | jq -er --arg key "$pool_key" '
+  .spec.template.spec.nodeSelector | [.[$key],.["kubernetes.io/arch"]]
+  | select(all(.[]; type=="string" and length>0)) | @tsv' >"$scratch/target"
+IFS=$'\t' read -r pool arch <"$scratch/target"
+[[ "$pool" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$ && "$arch" == "$build_arch" ]] ||
+  fail 'the preconfigured permanent pool selector does not match the verified platform'
 
-# Render only the installed control template. Apply ingress restrictions before the workload.
+stage=rollout
+
+# Render only the protected main control template. Apply ingress restrictions before the workload.
 python3 "$control_dir/render.py" "$manifest" "$scratch" "$image" "$pool" "$arch"
 for kind in NetworkPolicy Service Deployment; do
   k apply --dry-run=server -f "$scratch/$kind.yaml" -o name
 done
-existing_secret=$(k get secret "$name" --ignore-not-found -o name)
-if [[ -z "$existing_secret" ]]; then
-  python3 -c 'import json, secrets; print(json.dumps({"apiVersion":"v1","kind":"Secret","type":"Opaque","metadata":{"name":"huahuo-voiceprint","namespace":"ns-applications"},"stringData":{"VOICEPRINT_API_TOKEN":secrets.token_hex(32)}}))' |
-    k create -f - -o name
-fi
 for kind in NetworkPolicy Service Deployment; do k apply -f "$scratch/$kind.yaml" -o name; done
-k rollout status "deployment/$name" --timeout=12m
-k get deployment "$name" -o json | jq -e --arg image "$image" --arg pool "$pool" --arg key "$pool_key" --arg arch "$arch" '
-  .status.observedGeneration==.metadata.generation and .status.readyReplicas==1 and .status.updatedReplicas==1
-  and .spec.template.spec.nodeSelector[$key]==$pool and .spec.template.spec.nodeSelector["kubernetes.io/arch"]==$arch
-  and [.spec.template.spec.containers[] | select(.name=="voiceprint") | .image]==[$image]' >/dev/null
-
-kubectl --context="$context" --namespace="$namespace" port-forward --address=127.0.0.1 \
-  "service/$name" :8000 >"$scratch/forward.log" 2>&1 3>&- 9>&- &
-forward_pid=$!
-port=
-for ((i=0; i<60; i++)); do
-  kill -0 "$forward_pid" 2>/dev/null || fail 'loopback service port-forward stopped'
-  port=$(sed -nE 's/^Forwarding from 127\.0\.0\.1:([0-9]+) -> 8000$/\1/p' "$scratch/forward.log" | head -1)
-  [[ -z "$port" ]] || break
-  sleep 1
+# Watch is not needed. Poll this named Deployment until its new ReplicaSet is
+# fully available; its startup probe performs /readyz and anonymous 401 checks.
+for ((attempt=0; attempt<144; attempt++)); do
+  if k get deployment "$name" -o json | jq -e --arg image "$image" --arg pool "$pool" --arg key "$pool_key" --arg arch "$arch" '
+    .status.observedGeneration==.metadata.generation and .spec.replicas==1 and .status.replicas==1
+    and .status.availableReplicas==1 and .status.readyReplicas==1 and .status.updatedReplicas==1
+    and .spec.template.spec.nodeSelector[$key]==$pool and .spec.template.spec.nodeSelector["kubernetes.io/arch"]==$arch
+    and [.spec.template.spec.containers[] | select(.name=="voiceprint" and .image==$image)
+      | .startupProbe.exec.command | last | (contains("/v1/embeddings") and contains("401"))]==[true]' >/dev/null; then
+    break
+  fi
+  sleep 5
 done
-[[ "$port" =~ ^[0-9]+$ ]] || fail 'service port-forward did not become ready'
-url=http://127.0.0.1:$port
-curl -fsS --noproxy '*' --max-time 5 "$url/readyz" | jq -e '.status=="ready" and (.modelId | type=="string" and length>0) and .dimension==192' >/dev/null
-http=$(curl -sS --noproxy '*' --max-time 5 -X POST "$url/v1/embeddings" -o "$scratch/anon.json" -w '%{http_code}')
-[[ "$http" == 401 ]] && jq -e '.code=="unauthorized"' "$scratch/anon.json" >/dev/null || fail 'anonymous request was not rejected'
+((attempt < 144)) || fail 'rollout or startup authentication probe failed to become ready'
 printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"}\n' "$sha" "$digest" >&3

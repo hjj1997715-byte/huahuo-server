@@ -61,7 +61,26 @@ spec:
             - name: tmp
               mountPath: /tmp
           startupProbe:
-            httpGet: {path: /readyz, port: http}
+            # A Ready Pod must have loaded the model and rejected anonymous requests.
+            exec:
+              command:
+                - python
+                - -c
+                - |
+                  import json, urllib.error, urllib.request
+                  base = "http://127.0.0.1:8000"
+                  with urllib.request.urlopen(base + "/readyz", timeout=2) as reply:
+                      data = json.load(reply)
+                      if data.get("status") != "ready" or data.get("dimension") != 192 or not data.get("modelId"):
+                          raise SystemExit(1)
+                  req = urllib.request.Request(base + "/v1/embeddings", method="POST")
+                  try:
+                      urllib.request.urlopen(req, timeout=2).close()
+                  except urllib.error.HTTPError as error:
+                      if error.code == 401 and json.load(error).get("code") == "unauthorized":
+                          raise SystemExit(0)
+                  raise SystemExit(1)
+            timeoutSeconds: 5
             periodSeconds: 2
             failureThreshold: 45
           readinessProbe:

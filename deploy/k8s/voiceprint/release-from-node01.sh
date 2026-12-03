@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Invoked from the protected main control archive on the test Node01.
+set -euo pipefail
+umask 077
+
+fail() { printf 'voiceprint: %s\n' "$*" >&2; exit 1; }
+[[ $# == 1 && "$1" =~ ^[a-f0-9]{40}$ ]] || fail 'expected one full lowercase Git SHA'
+sha=$1
+exec 3>&1
+stage=preflight
+confirmed_digest=null
+scratch=
+log_path=
+finish() {
+  local rc=$? receipt
+  trap - EXIT
+  set +e
+  if ((rc != 0)); then
+    printf -v receipt '{"version":1,"sha":"%s","status":"failed","stage":"%s","digest":%s}' "$sha" "$stage" "$confirmed_digest"
+    printf '%s\n' "$receipt" >&3
+    [[ -z "$log_path" ]] || printf '%s\n' "$receipt" >>"$log_path"
+  fi
+  [[ -z "$scratch" ]] || rm -rf -- "$scratch"
+  exit "$rc"
+}
+trap finish EXIT
+namespace=ns-applications
+name=huahuo-voiceprint
+pool_key=alibabacloud.com/nodepool-id
+source_dir=${HUAHUO_TEST_SOURCE_CHECKOUT:?Set the dedicated Server Git checkout}
+context=${HUAHUO_TEST_ACK_CONTEXT:?Set the verified test context}
+repository=${HUAHUO_TEST_ACR_REPOSITORY:?Set the existing Server ACR repository}
+control_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+state_dir=${HUAHUO_TEST_ACK_STATE_DIR:-/var/lib/huahuo-test-ack}/voiceprint
+manifest=$control_dir/k8s.yaml
+[[ -f "$manifest" ]] || fail 'protected control archive is missing k8s.yaml'
+[[ "$repository" =~ ^huahuoai-docker-hub-registry-vpc\.cn-beijing\.cr\.aliyuncs\.com/[a-z0-9._-]+/[a-z0-9._-]+$ ]] || fail 'expected the Beijing ACR VPC repository'
+
+mkdir -p -- "$state_dir"
+exec 9>"$state_dir/deploy.lock"
+flock -w 60 9 || fail 'another voiceprint deployment is running'
+scratch=$(mktemp -d "$state_dir/run.XXXXXX")
+log_path=$(mktemp "$state_dir/verify.$sha.XXXXXX")
+exec >"$log_path" 2>&1
+
+k() { kubectl --context="$context" --namespace="$namespace" "$@"; }
+git_source() { git -C "$source_dir" "$@"; }
+case "$(git_source remote get-url origin)" in
+  https://github.com/kyriswu/huahuo-server|https://github.com/kyriswu/huahuo-server.git|git@github.com:kyriswu/huahuo-server.git|ssh://git@github.com/kyriswu/huahuo-server.git) ;;
+  *) fail 'unexpected source repository';;
+esac
+# The outer Node01 runner already verified the successful exact-SHA test push CI.
+verify_tip() {
+  [[ "$(git_source ls-remote --exit-code origin refs/heads/test)" == "$sha"$'\t'refs/heads/test ]] || fail 'test branch tip changed'
+}
+verify_tip
+git_source fetch --quiet --no-tags --no-write-fetch-head origin '+refs/heads/test:refs/voiceprint-release/test'
+[[ "$(git_source rev-parse --verify refs/voiceprint-release/test)" == "$sha" ]] || fail 'source tip changed while fetching'
+
+need_access() {
+  if ! k auth can-i "$1" "$2" --quiet; then
+    stage=authorization
+    printf 'voiceprint preflight: missing %s %s on test ACK; see bootstrap prerequisites.\n' "$1" "$2" >&2
+    return 1
+  fi
+}
+platform=${HUAHUO_TEST_BUILD_PLATFORM:?Expected a platform from the fixed Node01 runner}
+[[ "$platform" =~ ^linux/(arm64|amd64)$ ]] || fail 'unsupported host-configured build platform'
+build_arch=${platform#linux/}
+for role in api worker; do
+  need_access get "deployment.apps/huahuo-$role"
+  k get deployment "huahuo-$role" -o json | jq -e --arg role "$role" --arg prefix "$repository@sha256:" --arg arch "$build_arch" '
+    .status.availableReplicas>0 and (.spec.template.spec.nodeSelector["kubernetes.io/arch"] // $arch)==$arch and [.spec.template.spec.containers[] | select(.name==$role) | .image | startswith($prefix)] == [true]' >/dev/null
+done
+stage=build
+tag=$repository:voiceprint-$sha
+digest_path=$state_dir/$sha-$build_arch.digest
+if [[ -s "$digest_path" ]]; then
+  read -r digest <"$digest_path"
+else
+  git_source archive --format=tar "${sha}:services/voiceprint" |
+    docker buildx build --platform "$platform" --label "org.opencontainers.image.revision=$sha" \
+      --tag "$tag" --push --metadata-file "$scratch/build.json" -
+  digest=$(jq -er '."containerimage.digest" | strings | select(test("^sha256:[0-9a-f]{64}$"))' "$scratch/build.json")
+  printf '%s\n' "$digest" >"$scratch/digest"
+  mv -- "$scratch/digest" "$digest_path"
+fi
+[[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'invalid build digest'
+docker buildx imagetools inspect "$tag" >"$scratch/inspect"
+remote_digest=$(awk '/^Digest:/ && !seen {print $2; seen=1}' "$scratch/inspect")
+[[ "$remote_digest" == "$digest" ]] || fail 'tag and recorded digest disagree'
+printf -v confirmed_digest '"%s"' "$digest"
+image=$repository@$digest
+printf 'Verified immutable voiceprint image %s\n' "$image"
+stage=preflight
+verify_tip
+stage=authorization
+for resource in "deployment.apps/$name" "service/$name" "networkpolicy.networking.k8s.io/$name"; do
+  need_access get "$resource"; need_access patch "$resource"
+  if ! k get "$resource" -o name >/dev/null; then
+    printf 'voiceprint preflight: missing bootstrap object %s.\n' "$resource" >&2
+    exit 1
+  fi
+done
+stage=preflight
+# Bootstrap verified this pool against actual ready API/Worker nodes, the
+# permanent-pool inventory and the on-demand taint. Daily releases preserve it.
+k get deployment "$name" -o json | jq -er --arg key "$pool_key" '
+  .spec.template.spec.nodeSelector | [.[$key],.["kubernetes.io/arch"]]
+  | select(all(.[]; type=="string" and length>0)) | @tsv' >"$scratch/target"
+IFS=$'\t' read -r pool arch <"$scratch/target"
+[[ "$pool" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$ && "$arch" == "$build_arch" ]] ||
+  fail 'the preconfigured permanent pool selector does not match the verified platform'
+
+stage=rollout
+
+# Render only the protected main control template. Apply ingress restrictions before the workload.
+python3 "$control_dir/render.py" "$manifest" "$scratch" "$image" "$pool" "$arch"
+for kind in NetworkPolicy Service Deployment; do
+  k apply --dry-run=server -f "$scratch/$kind.yaml" -o name
+done
+for kind in NetworkPolicy Service Deployment; do k apply -f "$scratch/$kind.yaml" -o name; done
+# Watch is not needed. Poll this named Deployment until its new ReplicaSet is
+# fully available; its startup probe performs /readyz and anonymous 401 checks.
+for ((attempt=0; attempt<144; attempt++)); do
+  if k get deployment "$name" -o json | jq -e --arg image "$image" --arg pool "$pool" --arg key "$pool_key" --arg arch "$arch" '
+    .status.observedGeneration==.metadata.generation and .spec.replicas==1 and .status.replicas==1
+    and .status.availableReplicas==1 and .status.readyReplicas==1 and .status.updatedReplicas==1
+    and .spec.template.spec.nodeSelector[$key]==$pool and .spec.template.spec.nodeSelector["kubernetes.io/arch"]==$arch
+    and [.spec.template.spec.containers[] | select(.name=="voiceprint" and .image==$image)
+      | .startupProbe.exec.command | last | (contains("/v1/embeddings") and contains("401"))]==[true]' >/dev/null; then
+    break
+  fi
+  sleep 5
+done
+((attempt < 144)) || fail 'rollout or startup authentication probe failed to become ready'
+printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"}\n' "$sha" "$digest" >&3

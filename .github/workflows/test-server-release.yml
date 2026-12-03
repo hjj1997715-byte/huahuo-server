@@ -36,10 +36,11 @@ jobs:
         github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'test' &&
         github.event.workflow_run.head_repository.full_name == 'kyriswu/huahuo-server'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 22
     outputs:
       deploy: ${{ steps.candidate.outputs.deploy }}
       target_sha: ${{ steps.candidate.outputs.target_sha }}
+      lane: ${{ steps.candidate.outputs.lane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +71,7 @@ jobs:
       id-token: write
     env:
       TEST_RELEASE_SHA: ${{ needs.candidate.outputs.target_sha }}
+      TEST_RELEASE_LANE: ${{ needs.candidate.outputs.lane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

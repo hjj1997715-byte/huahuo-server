@@ -39,4 +39,23 @@ describe('ACK deployment result', () => {
   it('rejects a verification-only receipt as evidence of deployment', async () => {
     await expect(releaseAckImage(env, cloudResponse('passed'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
   });
+  const failure = { version: 1, sha, status: 'failed', stage: 'authorization', digest };
+  function failedInvocation(marker: object, lane = 'voiceprint') {
+    const call = async (action: string) => {
+      if (action === 'InvokeCommand') return { InvokeId: invokeId };
+      return { Invocation: { InvocationResults: { InvocationResult: [{ InstanceId: instanceId, CommandId: commandId, InvokeId: invokeId,
+        InvocationStatus: 'Failed', ExitCode: 1, Output: JSON.stringify(marker) }] } } };
+    };
+    return releaseAckImage({ ...env, TEST_RELEASE_LANE: lane }, { call });
+  }
+  it('reports only the verified voiceprint failure stage and digest', async () => {
+    await expect(failedInvocation(failure)).rejects.toMatchObject({ message: 'TEST_ACK_VOICEPRINT_AUTHORIZATION', digest });
+  });
+  it.each([{ ...failure, sha: 'c'.repeat(40) }, { ...failure, detail: 'untrusted' },
+    { ...failure, digest: 'untrusted' }, { ...failure, stage: 'untrusted' }])('rejects malformed voiceprint failure receipts', async marker => {
+    await expect(failedInvocation(marker)).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+  });
+  it('keeps the ordinary Server failure code for the same marker', async () => {
+    await expect(failedInvocation(failure, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+  });
 });

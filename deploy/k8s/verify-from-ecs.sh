@@ -69,6 +69,25 @@ verify_test_tip() {
 }
 verify_test_tip
 
+if [[ "$rollout" == --rollout ]]; then
+  scope=$(python3 -I "$control_dir/test-release-scope.py" "$source_dir" "$sha")
+  case "$scope" in
+    voiceprint)
+      # This script and the voiceprint entry point came from the same protected main archive.
+      curl --noproxy '*' -fsS --max-time 12 \
+        "https://api.github.com/repos/kyriswu/huahuo-server/actions/runs?branch=test&event=push&head_sha=$sha&per_page=100" |
+        jq -e --arg sha "$sha" '
+          (.total_count == (.workflow_runs | length)) and
+          (.workflow_runs | map(select(.path==".github/workflows/voiceprint-ci.yml" and .head_sha==$sha and
+            .head_branch=="test" and .event=="push" and .head_repository.full_name=="kyriswu/huahuo-server"))
+           | max_by(.id) | .status=="completed" and .conclusion=="success")' >/dev/null
+      exec bash "$control_dir/voiceprint/release-from-node01.sh" "$sha" >&3
+      ;;
+    server) ;;
+    *) printf '%s\n' 'Mixed voiceprint and Server changes require a reviewed Server plan.'; exit 1 ;;
+  esac
+fi
+
 gateway_host=test-api.hzkeyouxiang.cn
 gateway=https://$gateway_host
 gateway_smoke() {

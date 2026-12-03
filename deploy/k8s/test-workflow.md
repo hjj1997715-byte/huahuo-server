@@ -18,6 +18,12 @@ Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调�
 
 工作流使用现有共享 OIDC Provider `github-actions`。Provider 使用签发方 `https://token.actions.githubusercontent.com` 和受众 `sts.aliyuncs.com`。Server 专用角色只信任本仓库 `environment:test` 的 OIDC subject。
 
+### 声纹服务
+
+独立声纹代码和 CI 合入 `test` 后，同一工作流核对合并 PR、Server CI 及该提交最近一次成功的 Voiceprint push CI。手动恢复也核对当前 `test` 头的合并 PR。应用发布清单的变更继续走 Server 发布。
+
+Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其中的 `verify-from-ecs.sh`。该入口核对测试分支头、合并提交相对第一父提交的变更以及重命名两端，并再次核对声纹 CI。纯声纹变更交给同一归档中的 `voiceprint/release-from-node01.sh`，使用受审的 `voiceprint/k8s.yaml`、既有 ACR 和测试 ACK 权限。独立宿主控制文件在 `main` 维护。声纹服务单独保存镜像和验收结果，成功回执沿用原有 SHA、digest、deployed 格式。
+
 ## 内网构建 ECS
 
 构建机使用既有的 Git 读权限、Git、Docker/Buildx、jq、Python 3、kubectl 和 flock。Docker 凭据使用已有的 ACR VPC 仓库推送权限。宿主固定命令从受保护的控制版本执行 [verify-from-ecs.sh](verify-from-ecs.sh)，并使用以下宿主配置。

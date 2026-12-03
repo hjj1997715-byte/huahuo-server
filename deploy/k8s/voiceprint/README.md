@@ -1,0 +1,35 @@
+# 测试 ACK 声纹发布
+
+沿用 Server 的测试 Node01 固定发布命令，唯一输入是 40 位小写 Git SHA。受保护工作流验证 `test` push CI。Node01 的 `run-release.sh` 再核对 CI，从 `main` 当前受保护版本归档整个 `deploy/k8s`，配置已有 Git、ACK context 和 ACR 登录，然后运行 `verify-from-ecs.sh`。声纹分支由这个控制入口分派到同一归档的 `voiceprint/release-from-node01.sh`。部署清单、探针及权限规则都在此目录；应用镜像只从目标 SHA 的 `services/voiceprint` Git 树构建。
+
+| 现有宿主变量 | 用途 |
+| --- | --- |
+| `HUAHUO_TEST_SOURCE_CHECKOUT` | 有源码读取权限的 Server Git checkout。发布时两次确认 `test` 分支 SHA。 |
+| `HUAHUO_TEST_ACK_CONTEXT`、`KUBECONFIG` | Node01 已核验的测试 ACK 上下文与现有发布身份。业务命名空间固定为 `ns-applications`。 |
+| `HUAHUO_TEST_BUILD_PLATFORM` | 已安装的测试 runner 固定为 `linux/arm64`；部署前还会核对实际业务节点架构。 |
+| `HUAHUO_TEST_ACR_REPOSITORY` | 原有北京 ACR VPC Server 仓库。独立标签为 `voiceprint-<sha>`，Pod 使用不可变的 digest。 |
+| `HUAHUO_TEST_ACK_STATE_DIR` | 默认 `/var/lib/huahuo-test-ack`。运行日志、锁与按 SHA/架构记录的 digest 放在 `voiceprint/` 子目录。 |
+
+## 首次准备
+
+需要已获准管理该测试集群的维护者，使用现有运维上下文核实常驻节点池 ID、节点 CPU/内存余量以及本次授权的资源。常规发布身份为 `system:serviceaccount:ns-applications:huahuo-server-test-release`。原有 Role 可读 API/Worker Deployment；本目录只为它增加三个具名资源的 get/patch，日常发布不需要访问集群节点。维护者在受保护 main 的归档中执行以下命令，将 `PERMANENT_POOL_ID` 替换为已核验的实际节点池 ID。单独设置 `HUAHUO_TEST_ACK_CONTEXT` 指向已有运维上下文，并使用该上下文现有的 kubeconfig。
+
+```bash
+bash deploy/k8s/voiceprint/bootstrap-from-node01.sh PERMANENT_POOL_ID
+```
+
+首次准备用 Node01 已安装的发布 kubeconfig 私下比对测试集群 API endpoint、就绪业务节点的池和架构、测试声纹工作负载与按需音频池的隔离，以及两项现有 ServiceAccount。创建具名 Deployment（零副本）、ClusterIP、NetworkPolicy、专用 Secret，并绑定新增的具名 RBAC。若声纹对象已存在，保留现状。Secret 通过 stdin 初始化，重复执行会保留原值。补充授权在 `rbac.yaml` 中，仅包含 namespaced Role 与绑定。日常会复用首次预置的池；同池换节点无需调整授权。跨池搬迁时，运维者先核对新的实际业务节点再调整 Deployment 的 nodeSelector。
+
+## 日常发布和验收
+
+固定发布身份先核对源码 SHA、API 和 Worker 当前使用的 Server 仓库及宿主配置的目标平台，再在 Node01 独立构建并推送镜像，向 ACR 复核标签与 digest。随后核对声纹具名对象和 RBAC、首次准备预置的常驻池及架构与已构建平台。缺少首次授权时，已验证 digest 会保留在宿主状态目录，并出现在失败回执中；补齐授权后重试会复用同一 digest。部署三种资源前先做服务端 dry-run，按 NetworkPolicy、Service、Deployment 顺序应用。这样不会触发 Server 角色的滚动更新，也不执行数据库迁移。日常发布全程不读写 Secret，不使用 Pod exec、port-forward 或临时 Job。
+
+声纹容器的启动探针从容器本地实际发起 HTTP 请求：`/readyz` 必须返回已加载的 192 维模型，匿名 POST `/v1/embeddings` 必须返回 401 且错误码为 `unauthorized`。Node01 通过具名 GET 等待新 Deployment 的完整就绪和可用状态，复核镜像 digest、节点选择及探针，成功后输出一行 JSON。该检查覆盖容器 HTTP；业务 Worker 经 ClusterIP 发起携带令牌的调用需由接入方另验。
+
+```json
+{"version":1,"sha":"<40位提交SHA>","status":"deployed","digest":"sha256:<64位哈希>"}
+```
+
+失败回执的 `status` 为 `failed`，`stage` 为 `preflight`、`build`、`authorization` 或 `rollout`。ACR 复核前 `digest` 为 `null`。全部失败以非零状态退出；Node01 私有日志记录已脱敏的同一回执。
+
+本地运行 `python3 -B deploy/k8s/voiceprint/test_release.py` 验证缺部署权限时仍保留已复核的构建结果、幂等发版、首发 RBAC 资源范围与启动探针行为。

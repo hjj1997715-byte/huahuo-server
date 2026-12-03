@@ -61,9 +61,23 @@ function readInvocation(response, { instanceId, commandId }, invokeId) {
   return item;
 }
 
-function readSuccess(item, sha) {
-  if (item.InvocationStatus !== 'Success' || item.ExitCode !== 0 || item.ErrorCode) fail('TEST_ACK_REMOTE_FAILED');
+function readSuccess(item, sha, lane) {
   const output = item.Output;
+  if (item.InvocationStatus !== 'Success' || item.ExitCode !== 0 || item.ErrorCode) {
+    if (lane === 'voiceprint' && item.InvocationStatus === 'Failed' && Number.isSafeInteger(item.ExitCode) && item.ExitCode !== 0
+      && (item.Dropped === undefined || item.Dropped === 0) && typeof output === 'string' && Buffer.byteLength(output) <= 4096) {
+      let marker;
+      try { marker = JSON.parse(output); } catch { fail('TEST_ACK_REMOTE_FAILED'); }
+      if (marker && Object.keys(marker).sort().join(',') === 'digest,sha,stage,status,version' && marker.version === 1
+        && marker.sha === sha && marker.status === 'failed' && ['build','authorization','rollout','preflight'].includes(marker.stage)
+        && (marker.digest === null || (typeof marker.digest === 'string' && DIGEST.test(marker.digest)))) {
+        const error = new VerificationError('TEST_ACK_VOICEPRINT_' + marker.stage.toUpperCase());
+        if (marker.digest) error.digest = marker.digest;
+        throw error;
+      }
+    }
+    fail('TEST_ACK_REMOTE_FAILED');
+  }
   if ((item.Dropped !== undefined && item.Dropped !== 0) || typeof output !== 'string'
     || Buffer.byteLength(output) > 4096) fail('TEST_ACK_OUTPUT_INVALID');
   let marker;
@@ -110,7 +124,7 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
     }
     if (remaining() <= 0) break;
     const item = readInvocation(response, config, invokeId);
-    if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) return readSuccess(item, config.sha);
+    if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) return readSuccess(item, config.sha, env.TEST_RELEASE_LANE);
     if (remaining() > 0) await wait(Math.min(POLL_INTERVAL_MS, remaining()));
   }
   fail('TEST_ACK_TIMEOUT');
@@ -125,6 +139,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } catch (error) {
     const code = error instanceof VerificationError ? error.message : 'TEST_ACK_VERIFICATION_FAILED';
     console.error(`::error::${code}`);
+    if (error instanceof VerificationError && error.digest) console.error('Validated image digest:', error.digest);
     process.exitCode = 1;
   }
 }

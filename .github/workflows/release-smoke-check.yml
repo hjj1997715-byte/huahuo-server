@@ -44,6 +44,8 @@ jobs:
         run: pnpm release:review
       - name: Unit and contract tests
         run: pnpm test
+      - name: Test the Node01 voiceprint release locally
+        run: python3 -B deploy/k8s/voiceprint/test_release.py
 
   integration:
     name: PostgreSQL and Redis integration

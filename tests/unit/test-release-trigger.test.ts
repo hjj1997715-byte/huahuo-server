@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error Release tooling uses dependency-free JavaScript.
-import { testReleaseIntent, readAutomaticReleaseReadiness, resolveTestReleaseTrigger } from '../../scripts/release/test-release-trigger.mjs';
+import { testReleaseIntent, readAutomaticReleaseReadiness, resolveTestReleaseTrigger, verifyVoiceprintCi } from '../../scripts/release/test-release-trigger.mjs';
 const repo = 'kyriswu/huahuo-server', control = 'a'.repeat(40), target = 'b'.repeat(40);
+const voiceprintRun = { id: 31, head_sha: target, head_branch: 'test', event: 'push', path: '.github/workflows/voiceprint-ci.yml',
+  status: 'completed', conclusion: 'success', head_repository: { full_name: repo } };
 const context = () => ({ repository: repo, eventName: 'workflow_run', ref: 'refs/heads/main', controlSha: control, expectedTargetSha: target,
   trigger: { id: 17, path: '.github/workflows/release-smoke-check.yml', head_sha: target, head_branch: 'test', event: 'push', status: 'completed', conclusion: 'success', head_repository: { full_name: repo } } });
 const readyPlan = () => ({ version: 1, id: 'fixture-release', baseRevision: 'c'.repeat(40),
@@ -65,6 +67,68 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     await expect(testReleaseIntent(context(), fixture([{ filename: 'scripts/release/plan.json' }, { filename: 'src/business.ts' }]).read))
       .resolves.toEqual({ deploy: true, reason: 'reviewed-release-plan' });
   });
+  it.each(['workflow_run','workflow_dispatch'])('selects the independent workload on the existing Node01 command for %s', async eventName => {
+    const files = ['services/voiceprint/Dockerfile', 'services/voiceprint/app.py',
+      '.github/workflows/voiceprint-ci.yml',
+      'docs/voiceprint.md'].map(filename => ({ filename }));
+    await expect(testReleaseIntent({ ...context(), eventName }, fixture(files).read))
+      .resolves.toEqual({ lane: 'voiceprint', deploy: true, reason: 'independent-voiceprint-service' });
+  });
+  it('checks the dedicated push CI on the exact tested SHA before releasing a voiceprint image', async () => {
+    const files = fixture([{ filename: 'services/voiceprint/app.py' }]);
+    const read = async (url: string) => ({ ok: true, json: async () => {
+      if (url.endsWith('/main')) return { ref: 'refs/heads/main', object: { type: 'commit', sha: control } };
+      if (url.endsWith('/test')) return { ref: 'refs/heads/test', object: { type: 'commit', sha: target } };
+      if (url.includes('/actions/workflows/')) return { workflow_runs: [context().trigger] };
+      if (url.includes('/actions/runs?')) return { total_count: 1, workflow_runs: [voiceprintRun] };
+      return files.read(url);
+    } });
+    await expect(resolveTestReleaseTrigger(context(), 'test-token', read))
+      .resolves.toMatchObject({ deploy: true, lane: 'voiceprint', targetSha: target });
+  });
+  it('waits for the dedicated CI after Server CI finishes first', async () => {
+    const responses = [[], [{ ...voiceprintRun, status: 'in_progress' }], [voiceprintRun]];
+    await verifyVoiceprintCi(target, async () => {
+      const runs = responses.shift()!;
+      return { total_count: runs.length, workflow_runs: runs };
+    }, async () => {});
+    expect(responses).toEqual([]);
+  });
+  it('fails on the latest failed run despite a previous success', async () => {
+    const runs = [voiceprintRun, { ...voiceprintRun, id: 32, conclusion: 'failure' }];
+    await expect(verifyVoiceprintCi(target, async () => ({ total_count: 2, workflow_runs: runs })))
+      .rejects.toThrow('TEST_RELEASE_VOICEPRINT_CI_FAILED');
+  });
+  it('stops when the matching push CI never appears or the result list is incomplete', async () => {
+    const unmatched = [ { ...voiceprintRun, head_sha: control }, { ...voiceprintRun, event: 'pull_request' } ];
+    await expect(verifyVoiceprintCi(target, async () => ({ total_count: 2, workflow_runs: unmatched }), async () => {}))
+      .rejects.toThrow('TEST_RELEASE_VOICEPRINT_CI_PENDING');
+    await expect(verifyVoiceprintCi(target, async () => ({ total_count: 2, workflow_runs: [voiceprintRun] })))
+      .rejects.toThrow('TEST_RELEASE_VOICEPRINT_CI_INVALID');
+  });
+  it.each(['src/business.ts', 'migrations/0016_voiceprint.sql', '.env.example', 'Dockerfile',
+    '.github/workflows/test-server-release.yml', 'services/voiceprint/new.py', 'services/voiceprint/private/app.py',
+    'services/voiceprint-other/app.py', 'deploy/k8s/voiceprint/release-from-node01.sh', 'deploy/k8s/voiceprint/k8s.yaml', 'deploy/k8s/voiceprint/unknown.sh'])('requires ordinary Server review for mixed voiceprint change %s', async filename => {
+    await expect(testReleaseIntent(context(), fixture([{ filename: 'services/voiceprint/app.py' }, { filename }]).read))
+      .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+  });
+  it.each([
+    ['src/business.ts', 'services/voiceprint/app.py'],
+    ['services/voiceprint/engine.py', 'src/business.ts'],
+    ['docs/overview.md', 'services/voiceprint/README.md'],
+    ['services/voiceprint/testing.py', 'services/voiceprint/test_app.py'],
+  ])('checks both sides of a rename from %s to %s', async (previous_filename, filename) => {
+    await expect(testReleaseIntent(context(), fixture([{ previous_filename, filename }]).read))
+      .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+  });
+  it('fails closed when GitHub marks a rename but omits the previous path', async () => {
+    const files = [{ filename: 'services/voiceprint/app.py', status: 'renamed' }];
+    await expect(testReleaseIntent(context(), fixture(files).read)).rejects.toThrow('TEST_RELEASE_FILE_LIST_INCOMPLETE');
+  });
+  it('retains explicit Server release intent in a mixed voiceprint PR with a plan', async () => {
+    const files = ['services/voiceprint/app.py', 'src/business.ts', 'scripts/release/plan.json'].map(filename => ({ filename }));
+    await expect(testReleaseIntent(context(), fixture(files).read)).resolves.toEqual({ deploy: true, reason: 'reviewed-release-plan' });
+  });
   it('does not deploy documentation, skill ownership or the known control-flow sync', async () => {
     const f = fixture([{ filename: 'docs/release.md' }, { filename: '.github/CODEOWNERS' }, { filename: '.agents/skills/huahuo-release/SKILL.md' }, { filename: 'scripts/release/test-release-trigger.mjs' }]);
     await expect(testReleaseIntent(context(), f.read)).resolves.toEqual({ deploy: false, reason: 'no-application-change' });
@@ -102,10 +166,13 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     await expect(testReleaseIntent(context(), f.read)).rejects.toThrow('TEST_RELEASE_MERGED_PR_REQUIRED');
   });
   it('preserves explicit manual recovery without pretending it is a CI event', async () => {
-    await expect(testReleaseIntent({ eventName: 'workflow_dispatch' }, async () => { throw Error(); })).resolves.toEqual({ deploy: true, reason: 'explicit-dispatch' });
+    const manual = { ...context(), eventName: 'workflow_dispatch' };
+    await expect(testReleaseIntent(manual, fixture([{filename:'docs/operations.md'}]).read)).resolves.toEqual({ deploy: true, reason: 'explicit-dispatch' });
+    await expect(testReleaseIntent(manual, fixture([{filename:'services/voiceprint/unknown.py'}]).read)).rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   });
-  it('verifies source/CI before deciding to skip; never requests cloud credentials', async () => {
-    const c = context(), f = fixture([{ filename: 'docs/a.md' }]), urls: string[] = [];
+  it('verifies source/CI without requesting cloud work for doc-only changes', async () => {
+    const filename = 'docs/a.md';
+    const c = context(), f = fixture([{ filename }]), urls: string[] = [];
     const request = async (url: string) => {
       urls.push(url);
       return { ok: true, json: async () => url.endsWith('/main') ? { ref: 'refs/heads/main', object: { type: 'commit', sha: control } }
@@ -115,5 +182,7 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     };
     await expect(resolveTestReleaseTrigger(c, 'synthetic-token', request)).resolves.toMatchObject({ deploy: false, targetSha: target });
     expect(urls.every(url => url.startsWith('https://api.github.com/repos/' + repo + '/'))).toBe(true);
+    expect(urls.some(url => url.includes('/actions/workflows/'))).toBe(true);
+    expect(urls.some(url => url.includes('/contents/'))).toBe(false);
   });
 });

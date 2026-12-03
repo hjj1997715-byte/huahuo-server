@@ -12,11 +12,18 @@
 | --- | --- |
 | `TEST_ACK_BUILDER_INSTANCE_ID` | 受保护工作流中固定的北京 Node01 ECS 实例 ID |
 | `TEST_ACK_RELEASE_COMMAND_ID` | 受保护工作流中固定的 Server 测试发布命令 ID |
+| `TEST_ACK_VOICEPRINT_COMMAND_ID` | 仓库级变量，登记仅用于声纹服务的 Node01 保存命令 ID。配置后启用声纹发布。 |
 | `TEST_ACK_AUTO_RELEASE` | 仓库级变量。设为 `false` 暂停自动触发 |
 
 Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 上的保存命令并读取结果，对应权限为 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令接收唯一参数 `sha`，使用受保护 `main` 上的 `verify-from-ecs.sh "$sha" --rollout`。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。构建或预检耗时过长、剩余时间不足时，执行器在更新 Deployment 前停止。提交结果不确定或轮询失败时，先查云助手调用和构建机日志。
 
 工作流使用现有共享 OIDC Provider `github-actions`。Provider 使用签发方 `https://token.actions.githubusercontent.com` 和受众 `sts.aliyuncs.com`。Server 专用角色只信任本仓库 `environment:test` 的 OIDC subject。
+
+### 声纹服务
+
+声纹文件和配套文档单独合入 `test` 后，同一工作流核对合并 PR 和 Server CI。命令已配置时，再等待该提交的 `Voiceprint CI` push 运行成功。手动恢复也核对当前 `test` 头的合并 PR。应用发布清单的变更继续走 Server 发布。
+
+先在 Node01 安装受审的 `deploy/k8s/voiceprint/release-from-node01.sh`，为它配置只接收 `sha` 的独立保存命令。现有测试 RAM 角色要有调用该命令到同一台 Node01 以及读取回执的权限。确认镜像仓库、测试命名空间及工作负载权限就绪后，将命令 ID 写入仓库变量 `TEST_ACK_VOICEPRINT_COMMAND_ID`。变量缺失、格式错误或与 Server 命令相同，候选显示 `voiceprint-setup-required`，部署 job 跳过。成功回执必须包含本次 SHA、镜像 digest 和 `deployed` 状态。
 
 ## 内网构建 ECS
 

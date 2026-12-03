@@ -1,6 +1,7 @@
 import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { resolveTestReleaseRevision } from './test-release-source.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ackReleaseCommand, resolveTestReleaseRevision } from './test-release-source.mjs';
 import { githubReader, isSha, readReleaseEventContext, REPOSITORY, verifyCiTrigger } from './release-events.mjs';
 const fail = code => { throw Error(code); };
 const controlFiles = new Set([
@@ -13,7 +14,7 @@ const controlFiles = new Set([
   'src/release/plan.ts', 'tests/unit/release-plan.test.ts',
   'scripts/release/test-publish.mjs', 'tests/unit/test-publish.test.ts',
   'tests/unit/test-release-source.test.ts', 'tests/unit/release-events.test.ts',
-  'tests/unit/test-release-trigger.test.ts', 'tests/unit/main-release-readiness.test.ts',
+  'tests/unit/test-release-trigger.test.ts', 'tests/unit/main-release-readiness.test.ts', 'tests/unit/ack-release-caller.test.ts',
   '.codex/config.toml', 'scripts/codegraph-worktree.sh',
 ]);
 const noApplicationChange = path => controlFiles.has(path) || path.startsWith('docs/') || path.startsWith('.agents/skills/')
@@ -24,18 +25,21 @@ const voiceprintFiles = new Set([
   'app.py', 'engine.py', 'matching.py', 'model_lock.py',
   'test_app.py', 'test_engine.py', 'test_matching.py', 'test_smoke.py',
 ].map(name => 'services/voiceprint/' + name));
+const voiceprintWorkflow = '.github/workflows/voiceprint-ci.yml';
+const voiceprintHostScript = 'deploy/k8s/voiceprint/release-from-node01.sh';
 
 function independentVoiceprintChange({ filename, previous_filename = filename }) {
   if (voiceprintFiles.has(filename)) return voiceprintFiles.has(previous_filename);
+  if ([voiceprintWorkflow, voiceprintHostScript].includes(filename)) return previous_filename === filename;
   return filename.startsWith('docs/') && previous_filename.startsWith('docs/');
 }
 
 /** Read merged-PR changes, including rename sources; never run test code/artifacts. */
-export async function testReleaseIntent(context, read) {
-  if (context.eventName === 'workflow_dispatch') return { deploy: true, reason: 'explicit-dispatch' };
-  const trigger = verifyCiTrigger(context, 'test');
+export async function testReleaseIntent(context, read, env = {}) {
   const target = context.expectedTargetSha;
-  if (target !== trigger.head_sha) fail('TEST_RELEASE_SOURCE_NOT_VERIFIED');
+  if (!isSha(target) || (context.eventName !== 'workflow_dispatch' && target !== verifyCiTrigger(context, 'test').head_sha)) {
+    fail('TEST_RELEASE_SOURCE_NOT_VERIFIED');
+  }
   const pulls = await read(`/commits/${target}/pulls?per_page=100`);
   if (!Array.isArray(pulls)) fail('TEST_RELEASE_MERGED_PR_REQUIRED');
   const matches = pulls.filter(pr => Number.isSafeInteger(pr.number) && pr.number > 0
@@ -56,15 +60,41 @@ export async function testReleaseIntent(context, read) {
     || (file.previous_filename !== undefined && typeof file.previous_filename !== 'string'))) fail('TEST_RELEASE_FILE_LIST_INCOMPLETE');
   const paths = files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]);
   if (paths.includes('scripts/release/plan.json')) return { deploy: true, reason: 'reviewed-release-plan' };
+  if (paths.some(path => path.startsWith('services/voiceprint/') || path.startsWith('deploy/k8s/voiceprint/') || path === voiceprintWorkflow)) {
+    if (!files.every(independentVoiceprintChange)) fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+    const configured = Boolean(ackReleaseCommand('voiceprint', env.TEST_ACK_RELEASE_COMMAND_ID, env.TEST_ACK_VOICEPRINT_COMMAND_ID));
+    return { lane: 'voiceprint', deploy: configured, reason: configured ? 'independent-voiceprint-service' : 'voiceprint-setup-required' };
+  }
+  if (context.eventName === 'workflow_dispatch') return { deploy: true, reason: 'explicit-dispatch' };
   if (paths.every(noApplicationChange)) return { deploy: false, reason: 'no-application-change' };
-  if (files.every(independentVoiceprintChange)) return { deploy: false, reason: 'independent-voiceprint-service' };
   fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
 }
-export async function resolveTestReleaseTrigger(context, token, fetchImpl = fetch) {
+
+export async function verifyVoiceprintCi(target, read, wait = delay) {
+  if (!isSha(target)) fail('TEST_RELEASE_VOICEPRINT_CI_INVALID');
+  for (let attempt = 0; attempt < 60; attempt++) {
+    if (attempt) await wait(10_000);
+    const response = await read(`/actions/runs?branch=test&event=push&head_sha=${target}&per_page=100`);
+    const runs = response?.workflow_runs;
+    if (!Array.isArray(runs) || response.total_count !== runs.length) fail('TEST_RELEASE_VOICEPRINT_CI_INVALID');
+    const latest = runs.filter(run => run?.path === voiceprintWorkflow && run.event === 'push' && run.head_branch === 'test'
+      && run.head_sha === target && run.head_repository?.full_name === REPOSITORY && Number.isSafeInteger(run.id) && run.id > 0)
+      .sort((a, b) => b.id - a.id)[0];
+    if (latest?.status !== 'completed') continue;
+    if (latest.conclusion !== 'success') fail('TEST_RELEASE_VOICEPRINT_CI_FAILED');
+    return;
+  }
+  fail('TEST_RELEASE_VOICEPRINT_CI_PENDING');
+}
+export async function resolveTestReleaseTrigger(context, token, fetchImpl = fetch, env = {}) {
   const revision = await resolveTestReleaseRevision(context, token, fetchImpl);
   const read = githubReader(token, fetchImpl);
-  const intent = await testReleaseIntent(context, read);
+  const intent = await testReleaseIntent({ ...context, expectedTargetSha: revision.targetSha }, read, env);
   if (!intent.deploy) return { ...revision, ...intent };
+  if (intent.lane === 'voiceprint') {
+    await verifyVoiceprintCi(revision.targetSha, read);
+    return { ...revision, ...intent };
+  }
   const automaticReleaseReady = await readAutomaticReleaseReadiness(revision.targetSha, read);
   if (!automaticReleaseReady && context.eventName === 'workflow_dispatch') fail('TEST_RELEASE_PREREQUISITES_REQUIRED');
   return { ...revision, ...intent, automaticReleaseReady,
@@ -93,18 +123,21 @@ export async function readAutomaticReleaseReadiness(target, read) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const result = await resolveTestReleaseTrigger(await readReleaseEventContext(), process.env.GH_TOKEN);
+    const result = await resolveTestReleaseTrigger(await readReleaseEventContext(), process.env.GH_TOKEN, fetch, process.env);
     if (!process.env.GITHUB_ENV || !process.env.GITHUB_OUTPUT) fail('TEST_RELEASE_OUTPUT_REQUIRED');
     await appendFile(process.env.GITHUB_ENV, `TEST_RELEASE_SHA=${result.targetSha}\n`);
-    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\n`);
+    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\nlane=${result.lane ?? 'server'}\n`);
+    if (result.deploy && result.lane === 'voiceprint') {
+      await appendFile(process.env.GITHUB_OUTPUT, `voiceprint_command_id=${process.env.TEST_ACK_VOICEPRINT_COMMAND_ID}\n`);
+    }
     console.log(JSON.stringify({ status: result.deploy ? 'candidate-verified' : 'skipped', ...result }));
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `Test candidate: ${result.targetSha}\n\n${result.deploy ? 'CI/source verified; entering the existing five-stage release.'
+      `Test candidate: ${result.targetSha}\n\n${result.lane === 'voiceprint'
+        ? (result.deploy ? 'Voiceprint source and CI verified for the dedicated Node01 release.' : 'Voiceprint setup required: configure its dedicated Node01 command. Cloud deployment skipped.')
+        : result.deploy ? 'CI/source verified; entering the existing five-stage release.'
         : result.reason === 'release-prerequisites-required'
           ? 'Candidate review passed; this project has unmet release prerequisites. No cloud credentials or deployment command requested.'
-          : result.reason === 'independent-voiceprint-service'
-            ? 'Independent voiceprint service changes; Server deployment skipped.'
-            : 'No application change; no cloud command or deployment executed.'}\n`);
+          : 'No application change; no cloud command or deployment executed.'}\n`);
   } catch (error) {
     console.error(JSON.stringify({ status: 'failed', code: /^TEST_RELEASE_[A-Z_]+$/.test(error?.message) ? error.message : 'TEST_RELEASE_TRIGGER_FAILED' }));
     process.exitCode = 1;

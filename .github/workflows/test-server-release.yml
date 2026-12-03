@@ -36,10 +36,12 @@ jobs:
         github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'test' &&
         github.event.workflow_run.head_repository.full_name == 'kyriswu/huahuo-server'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 22
     outputs:
       deploy: ${{ steps.candidate.outputs.deploy }}
       target_sha: ${{ steps.candidate.outputs.target_sha }}
+      lane: ${{ steps.candidate.outputs.lane }}
+      voiceprint_command_id: ${{ steps.candidate.outputs.voiceprint_command_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +57,7 @@ jobs:
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          TEST_ACK_VOICEPRINT_COMMAND_ID: ${{ vars.TEST_ACK_VOICEPRINT_COMMAND_ID }}
         run: node scripts/release/test-release-trigger.mjs
 
   release:
@@ -70,6 +73,8 @@ jobs:
       id-token: write
     env:
       TEST_RELEASE_SHA: ${{ needs.candidate.outputs.target_sha }}
+      TEST_RELEASE_LANE: ${{ needs.candidate.outputs.lane }}
+      TEST_ACK_VOICEPRINT_COMMAND_ID: ${{ needs.candidate.outputs.voiceprint_command_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,10 +97,10 @@ jobs:
       - name: Verify the ACK release target and OIDC claims
         run: |
           node --input-type=module <<'NODE'
-          import { verifyTestReleaseOidcClaims } from './scripts/release/test-release-source.mjs';
+          import { ackReleaseCommand, verifyTestReleaseOidcClaims } from './scripts/release/test-release-source.mjs';
           try {
             if (process.env.TEST_ACK_BUILDER_INSTANCE_ID !== 'i-2zeaydxol26pp3dxg1ak' ||
-              !/^c-[A-Za-z0-9]{5,80}$/.test(process.env.TEST_ACK_RELEASE_COMMAND_ID ?? '')) throw new Error();
+              !ackReleaseCommand(process.env.TEST_RELEASE_LANE, process.env.TEST_ACK_RELEASE_COMMAND_ID, process.env.TEST_ACK_VOICEPRINT_COMMAND_ID)) throw new Error();
             const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
             url.searchParams.set('audience', 'sts.aliyuncs.com');
             const response = await fetch(url, { headers: { authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }, signal: AbortSignal.timeout(10000), redirect: 'error' });

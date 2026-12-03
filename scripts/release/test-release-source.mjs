@@ -7,13 +7,6 @@ const WORKFLOW_PATH = '.github/workflows/release-smoke-check.yml';
 const SHA = /^[a-f0-9]{40}$/;
 const failed = () => { throw new Error('TEST_RELEASE_SOURCE_NOT_VERIFIED'); };
 
-export function ackReleaseCommand(lane, serverId, voiceprintId) {
-  const validId = id => typeof id === 'string' && /^c-[A-Za-z0-9]{5,80}$/.test(id);
-  if (!validId(serverId)) return undefined;
-  if (lane === 'server') return serverId;
-  if (lane === 'voiceprint' && validId(voiceprintId) && voiceprintId !== serverId) return voiceprintId;
-}
-
 function validateContext(context) {
   if (context.repository !== REPOSITORY || !['workflow_dispatch', 'workflow_run'].includes(context.eventName)
     || context.ref !== 'refs/heads/main' || !SHA.test(context.controlSha ?? '')

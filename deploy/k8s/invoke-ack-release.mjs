@@ -6,7 +6,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { $OpenApiUtil } from '@alicloud/openapi-core';
 import { RetryOptions, RuntimeOptions } from '@darabonba/typescript';
-import { ackReleaseCommand } from '../../scripts/release/test-release-source.mjs';
 
 const REGION = 'cn-beijing';
 const TOTAL_TIMEOUT_MS = 87 * 60_000;
@@ -20,9 +19,9 @@ const fail = code => { throw new VerificationError(code); };
 
 function readConfig(env) {
   const instanceId = env.TEST_ACK_BUILDER_INSTANCE_ID;
-  const commandId = ackReleaseCommand(env.TEST_RELEASE_LANE ?? 'server', env.TEST_ACK_RELEASE_COMMAND_ID, env.TEST_ACK_VOICEPRINT_COMMAND_ID);
+  const commandId = env.TEST_ACK_RELEASE_COMMAND_ID;
   const sha = env.TEST_RELEASE_SHA;
-  if (instanceId !== 'i-2zeaydxol26pp3dxg1ak' || !commandId) fail('TEST_ACK_TARGET_INVALID');
+  if (instanceId !== 'i-2zeaydxol26pp3dxg1ak' || !/^c-[A-Za-z0-9]{5,80}$/.test(commandId ?? '')) fail('TEST_ACK_TARGET_INVALID');
   if (!SHA.test(sha ?? '')) fail('TEST_ACK_SHA_INVALID');
 
   const accessKeyId = env.ALIBABA_CLOUD_ACCESS_KEY_ID;
@@ -62,9 +61,23 @@ function readInvocation(response, { instanceId, commandId }, invokeId) {
   return item;
 }
 
-function readSuccess(item, sha) {
-  if (item.InvocationStatus !== 'Success' || item.ExitCode !== 0 || item.ErrorCode) fail('TEST_ACK_REMOTE_FAILED');
+function readSuccess(item, sha, lane) {
   const output = item.Output;
+  if (item.InvocationStatus !== 'Success' || item.ExitCode !== 0 || item.ErrorCode) {
+    if (lane === 'voiceprint' && item.InvocationStatus === 'Failed' && Number.isSafeInteger(item.ExitCode) && item.ExitCode !== 0
+      && (item.Dropped === undefined || item.Dropped === 0) && typeof output === 'string' && Buffer.byteLength(output) <= 4096) {
+      let marker;
+      try { marker = JSON.parse(output); } catch { fail('TEST_ACK_REMOTE_FAILED'); }
+      if (marker && Object.keys(marker).sort().join(',') === 'digest,sha,stage,status,version' && marker.version === 1
+        && marker.sha === sha && marker.status === 'failed' && ['build','authorization','rollout','preflight'].includes(marker.stage)
+        && (marker.digest === null || (typeof marker.digest === 'string' && DIGEST.test(marker.digest)))) {
+        const error = new VerificationError('TEST_ACK_VOICEPRINT_' + marker.stage.toUpperCase());
+        if (marker.digest) error.digest = marker.digest;
+        throw error;
+      }
+    }
+    fail('TEST_ACK_REMOTE_FAILED');
+  }
   if ((item.Dropped !== undefined && item.Dropped !== 0) || typeof output !== 'string'
     || Buffer.byteLength(output) > 4096) fail('TEST_ACK_OUTPUT_INVALID');
   let marker;
@@ -111,7 +124,7 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
     }
     if (remaining() <= 0) break;
     const item = readInvocation(response, config, invokeId);
-    if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) return readSuccess(item, config.sha);
+    if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) return readSuccess(item, config.sha, env.TEST_RELEASE_LANE);
     if (remaining() > 0) await wait(Math.min(POLL_INTERVAL_MS, remaining()));
   }
   fail('TEST_ACK_TIMEOUT');
@@ -121,11 +134,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const { sha, digest } = await releaseAckImage();
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `## Test ACK deployment passed\n\n- Service: ${process.env.TEST_RELEASE_LANE ?? 'server'}\n- Test SHA: \`${sha}\`\n- Image digest: \`${digest}\`\n`);
+      `## Test ACK deployment passed\n\n- Test SHA: \`${sha}\`\n- Image digest: \`${digest}\`\n`);
     console.log(JSON.stringify({ status: 'deployed', sha, digest }));
   } catch (error) {
     const code = error instanceof VerificationError ? error.message : 'TEST_ACK_VERIFICATION_FAILED';
     console.error(`::error::${code}`);
+    if (error instanceof VerificationError && error.digest) console.error('Validated image digest:', error.digest);
     process.exitCode = 1;
   }
 }

@@ -7,7 +7,7 @@
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261203-test-recorder-detail/verify-db.sql",
     "dataChange": {
       "mode": "none",
       "reason": "仅调整管理后台新增和替换轮播图时的上传交互与尺寸校验，已有轮播记录和原图继续使用。"

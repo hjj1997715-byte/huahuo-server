@@ -150,6 +150,54 @@ function BannerThumbnail({ src, title }: { src: string; title: string }) {
   </a>;
 }
 
+function BannerTimingPreview({ items }: { items?: BannerRow[] }) {
+  const [playback, setPlayback] = useState<{ banners: BannerRow[]; seconds: number }>();
+  const [index, setIndex] = useState(0);
+  const enabled = items?.filter(item => item.enabled) ?? [];
+  const current = playback?.banners[index];
+
+  useEffect(() => {
+    if (!playback || playback.banners.length < 2) return;
+    const timer = window.setInterval(() => {
+      setIndex(previous => (previous + 1) % playback.banners.length);
+    }, playback.seconds * 1000);
+    return () => window.clearInterval(timer);
+  }, [playback]);
+
+  return <>
+    <form className="grid gap-2 rounded-xl border border-console-line bg-white px-4 py-3"
+      onSubmit={event => {
+        event.preventDefault();
+        if (!enabled.length) return;
+        const seconds = Number(new FormData(event.currentTarget).get('seconds'));
+        setIndex(0);
+        setPlayback({ banners: enabled, seconds });
+      }}>
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor="banner-preview-seconds" className="font-medium">每张图停留时间</label>
+        <input id="banner-preview-seconds" name="seconds" type="number" required min={1} max={2147483} step={1} defaultValue={3}
+          aria-describedby="banner-preview-note" className="w-20 rounded-md border border-console-line px-2 py-1" />
+        <span>秒</span>
+        <Button htmlType="submit" disabled={!enabled.length}>预览轮播</Button>
+      </div>
+      <p id="banner-preview-note" className="text-sm text-console-muted">
+        仅用于本页预览，刷新后恢复为 3 秒。{items && !enabled.length && '上架图片后即可预览。'}
+        {enabled.length === 1 && '再上架一张图片即可预览切换效果。'}
+      </p>
+    </form>
+    <Modal title="轮播预览" open={!!playback} footer={null} onCancel={() => setPlayback(undefined)}>
+      {playback && current && <figure>
+        <img src={current.previewUrl ?? current.img_url} alt={current.title} referrerPolicy="no-referrer"
+          className="aspect-35/13 w-full rounded-lg bg-slate-50 object-contain" />
+        <figcaption className="mt-2 flex items-baseline justify-between gap-3 text-sm">
+          <span className="wrap-anywhere">{current.title}</span>
+          <span className="shrink-0 text-console-muted">{index + 1} / {playback.banners.length}</span>
+        </figcaption>
+      </figure>}
+    </Modal>
+  </>;
+}
+
 export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: string; onSessionExpired: () => void }) {
   const [items, setItems] = useState<BannerRow[]>();
   const [attempt, setAttempt] = useState(0);
@@ -258,13 +306,14 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
   return <section className="grid min-w-0 gap-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="text-xl font-semibold">首页轮播图</h1>
-        <p className="mt-1 text-sm text-console-muted">图片尺寸为 {imageSize}。</p>
+        <p className="mt-1 text-sm text-console-muted">图片尺寸为 <strong>{imageSize}</strong>。</p>
       </div>
       <div className="flex gap-2">
         <Button disabled={saving} onClick={() => { setNotice(undefined); reload(); }}>重新加载</Button>
         <Button type="primary" disabled={!items || saving} onClick={() => edit()}>新增轮播图</Button>
       </div>
     </header>
+    <BannerTimingPreview items={items} />
     {notice && !editing && <Alert type={notice.type} title={notice.text} showIcon />}
     <div className="rounded-xl border border-console-line bg-white">
       {loadFailed ? <div className="p-5"><Alert type="error" title="无法加载轮播图，请重新加载。" showIcon /></div>
@@ -308,7 +357,7 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
           <Input maxLength={120} />
         </Form.Item>
         <Form.Item name="imageFiles" label="本地图片" rules={[{ validator: validateImageFiles }]}
-          extra={`${imageSize}，JPEG、PNG 或 WebP，最大 5 MB。点击保存后上传。`}>
+          extra={<><strong>{imageSize}</strong>，JPEG、PNG 或 WebP，最大 5 MB。点击保存后上传。</>}>
           <ImagePicker disabled={saving} />
         </Form.Item>
         <Form.Item noStyle shouldUpdate={(previous, next) => previous.imageFiles !== next.imageFiles}>

@@ -6,14 +6,16 @@ import { testOssConfig } from '../support/oss-upload.js';
 
 const images = new BannerImages(new AliyunOssStorageAdapter(testOssConfig));
 
-it.each(['350x130.png', '350x130.webp', 'rotated-350x130.jpg'])(
-  'accepts an image that displays at 350 × 130 (%s)', async filename => {
+it.each(['1400x520.png', '1400x520.webp', 'rotated-1400x520.jpg'])(
+  'accepts an image that displays at 1400 × 520 (%s)', async filename => {
     const encoded = await readFile(new URL(`../fixtures/home-banners/${filename}`, import.meta.url), 'base64');
     expect(images.prepare('banner', encoded).url).toMatch(/\/home-banners\/banner\/[0-9a-f]{64}\.(png|webp|jpg)$/);
   },
 );
 
-it('rejects a different pixel size even with the same aspect ratio', async () => {
-  const encoded = await readFile(new URL('../fixtures/home-banners/700x260.png', import.meta.url), 'base64');
-  expect(() => images.prepare('banner', encoded)).toThrow('HOME_BANNER_IMAGE_DIMENSIONS_INVALID');
-});
+it.each(['350x130.png', '350x130.webp', 'rotated-350x130.jpg', '700x260.png'])(
+  'rejects smaller images even with the same aspect ratio (%s)', async filename => {
+    const encoded = await readFile(new URL(`../fixtures/home-banners/${filename}`, import.meta.url), 'base64');
+    expect(() => images.prepare('banner', encoded)).toThrow('HOME_BANNER_IMAGE_DIMENSIONS_INVALID');
+  },
+);

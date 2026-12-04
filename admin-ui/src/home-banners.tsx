@@ -1,11 +1,18 @@
-import { Alert, Button, Drawer, Empty, Form, Input, InputNumber, Select, Skeleton, Switch, Tag } from 'antd';
+import { Alert, Button, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Skeleton, Switch, Tag } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import type { BannerInput, BannerRow } from '../../src/modules/home-banners/model';
 import { bannerImageHeight, bannerImageWidth, maxBannerImageBytes } from '../../src/modules/home-banners/image-limits';
+import { readBannerTarget, writeBannerTarget, type BannerTargetType } from './home-banner-target';
 import { AdminApiError, adminRequest } from './session';
 
 const path = 'home-banners';
 const imageSize = `${bannerImageWidth} × ${bannerImageHeight} 像素`;
+const targetTypes = {
+  scheme: { label: 'App 内页面', placeholder: 'huahuoai://dubai' },
+  h5: { label: 'H5 网页', placeholder: 'https://' },
+  external: { label: '跳转到外部', placeholder: 'huahuoai://webview?url=https://www.baidu.com&outside=1' },
+} satisfies Record<BannerTargetType, { label: string; placeholder: string }>;
+const targetOptions = Object.entries(targetTypes).map(([value, { label }]) => ({ value, label }));
 const errorMessages: Record<string, string> = {
   HOME_BANNER_IMAGE_URL_INVALID: '请输入有效的 HTTPS 图片地址。',
   HOME_BANNER_TARGET_INVALID: '请检查跳转地址。App 内页面使用 huahuoai://，网页使用 HTTPS。',
@@ -17,7 +24,17 @@ const errorMessages: Record<string, string> = {
   HOME_BANNER_OSS_UNAVAILABLE: '后台尚未配置可用的 OSS 图片存储。可以先使用 HTTPS 图片地址。',
 };
 type Notice = { type: 'error' | 'success'; text: string };
-type BannerFormValues = Omit<BannerInput, 'revision'> & { imageFiles?: File[] };
+type BannerFormValues = Omit<BannerInput, 'revision' | 'type' | 'url'> & {
+  type: BannerTargetType;
+  addresses: Partial<Record<BannerTargetType, string>>;
+  imageFiles?: File[];
+};
+
+function initialFormValues(item: BannerRow): BannerFormValues {
+  const { type, url } = readBannerTarget(item);
+  const addresses = type === 'scheme' ? { scheme: url } : { h5: url, external: url };
+  return { ...item, type, addresses };
+}
 
 function validateImageDimensions(src: string) {
   return new Promise<void>((resolve, reject) => {
@@ -137,6 +154,7 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
   const [items, setItems] = useState<BannerRow[]>();
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState<BannerRow>();
+  const [deleting, setDeleting] = useState<BannerRow>();
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const [loadFailed, setLoadFailed] = useState(false);
@@ -209,6 +227,34 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
     void save(id, { revision, enabled: !enabled, img_url, sortOrder, type, url, title });
   }
 
+  async function remove(item: BannerRow) {
+    if (saving) return;
+    setSaving(true);
+    setNotice(undefined);
+    try {
+      await adminRequest(`${path}/${item.id}`, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ revision: item.revision }),
+      });
+      setNotice({ type: 'success', text: `已删除「${item.title}」。` });
+      reload();
+    } catch (error) {
+      if (error instanceof AdminApiError && error.status === 401) onSessionExpired();
+      else if (error instanceof AdminApiError && error.code === 'HOME_BANNER_NOT_FOUND') {
+        setNotice({ type: 'error', text: `「${item.title}」已被删除，正在重新加载列表。` });
+        reload();
+      } else if (error instanceof AdminApiError && error.code === 'HOME_BANNER_REVISION_CONFLICT') {
+        setNotice({ type: 'error', text: `「${item.title}」已被修改，请核对最新内容后再删除。` });
+        reload();
+      } else {
+        setNotice({ type: 'error', text: '暂时无法确认删除结果，请重新加载列表后再试。' });
+      }
+    } finally {
+      setSaving(false);
+      setDeleting(undefined);
+    }
+  }
+
   return <section className="grid min-w-0 gap-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="text-xl font-semibold">首页轮播图</h1>
@@ -231,17 +277,31 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
               <Tag color={item.enabled ? 'green' : 'default'}>{item.enabled ? '已上架' : '已下架'}</Tag>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-sm text-console-muted">
-              <span>排序 {item.sortOrder}</span><span>{item.type === 'scheme' ? 'App 内页面' : 'H5 网页'}</span>
+              <span>排序 {item.sortOrder}</span><span>{targetTypes[readBannerTarget(item).type].label}</span>
             </div>
           </div>
-          <div className="flex gap-2"><Button disabled={saving} onClick={() => edit(item)}>编辑</Button>
-            <Button disabled={saving} onClick={() => toggle(item)}>{item.enabled ? '下架' : '上架'}</Button></div>
+          <div className="flex flex-wrap gap-2"><Button disabled={saving} onClick={() => edit(item)}>编辑</Button>
+            <Button color="default" variant={item.enabled ? 'filled' : 'solid'} disabled={saving} onClick={() => toggle(item)}>{item.enabled ? '下架' : '上架'}</Button>
+            <Button danger disabled={saving} onClick={() => setDeleting(item)}>删除</Button>
+          </div>
         </li>)}</ul>}
     </div>
+    <Modal title="删除轮播图" open={!!deleting} okText="确认删除" cancelText="取消"
+      okButtonProps={{ danger: true }} cancelButtonProps={{ disabled: saving, autoFocus: true }} confirmLoading={saving}
+      closable={!saving} keyboard={!saving} mask={{ closable: !saving }}
+      onOk={() => { if (deleting) void remove(deleting); }} onCancel={() => { if (!saving) setDeleting(undefined); }}>
+      <p className="wrap-anywhere">确定删除「{deleting?.title}」吗？</p>
+    </Modal>
     <Drawer title={editing?.revision ? '编辑轮播图' : '新增轮播图'} open={!!editing} onClose={() => { if (!saving) closeEditor(); }}>
-      {editing && <Form<BannerFormValues> key={editing.id} layout="vertical" initialValues={editing} disabled={saving}
-        onFinish={({ imageFiles, ...values }) => {
-          if (editorGeneration.current === openGeneration) void save(editing.id, { ...values, revision: editing.revision }, imageFiles?.[0]);
+      {editing && <Form<BannerFormValues> key={editing.id} layout="vertical" initialValues={initialFormValues(editing)} disabled={saving}
+        onFinish={({ imageFiles, type, addresses, ...values }) => {
+          if (editorGeneration.current !== openGeneration) return;
+          try {
+            const target = writeBannerTarget(type, addresses[type] ?? '', editing);
+            void save(editing.id, { ...values, ...target, revision: editing.revision }, imageFiles?.[0]);
+          } catch (error) {
+            setNotice({ type: 'error', text: error instanceof Error ? error.message : '请检查跳转地址。' });
+          }
         }}>
         {notice && <div className="mb-4"><Alert type={notice.type} title={notice.text} showIcon /></div>}
         <Form.Item name="title" label="标题" rules={[{ required: true, whitespace: true, message: '请输入标题' }]}>
@@ -260,9 +320,18 @@ export function HomeBannersPage({ csrfToken, onSessionExpired }: { csrfToken: st
             </Form.Item>;
           }}
         </Form.Item>
-        <Form.Item name="type" label="跳转类型"><Select options={[{ value: 'scheme', label: 'App 内页面' }, { value: 'h5', label: 'H5 网页' }]} /></Form.Item>
-        <Form.Item name="url" label="跳转地址" rules={[{ required: true, whitespace: true, message: '请输入跳转地址' }]}>
-          <Input maxLength={4096} placeholder="huahuoai://dubai 或 https://" />
+        <Form.Item name="type" label="跳转类型"><Select options={targetOptions} /></Form.Item>
+        <Form.Item noStyle shouldUpdate={(previous, next) => previous.type !== next.type}>
+          {({ getFieldValue }) => {
+            const type: BannerTargetType = getFieldValue('type');
+            return <Form.Item key={type} name={['addresses', type]} label="跳转地址" validateTrigger="onBlur" validateFirst
+              extra={type === 'external' ? '粘贴 HTTPS 网址即可，保存时会自动生成跳转地址。' : undefined}
+              rules={[{ required: true, whitespace: true, message: '请输入跳转地址。' }, {
+                validator: async (_, address: string) => { writeBannerTarget(type, address, editing); },
+              }]}>
+              <Input maxLength={4096} placeholder={targetTypes[type].placeholder} />
+            </Form.Item>;
+          }}
         </Form.Item>
         <Form.Item name="sortOrder" label="排序值" extra="数值越小越靠前。" rules={[{ required: true, message: '请输入排序值' }]}>
           <InputNumber min={0} max={2147483647} precision={0} />

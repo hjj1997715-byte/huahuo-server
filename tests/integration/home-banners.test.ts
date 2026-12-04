@@ -21,6 +21,7 @@ const root = poolFor(migrator);
 const adminId = randomUUID(), userId = randomUUID();
 const first = randomUUID(), second = randomUUID();
 const uploadedId = randomUUID();
+const deletionId = randomUUID(), draftDeletionId = randomUUID(), competingId = randomUUID();
 const origin = 'http://admin.test';
 const listPath = '/api/v1/home/banners', adminPath = '/admin/api/v1/home-banners';
 const card = { title: '写一段独白', img_url: 'https://cdn.example.com/dubai.jpg',
@@ -47,7 +48,7 @@ beforeAll(async () => {
 afterAll(async () => {
   try {
     await Promise.all([api?.close(), admin?.close()]);
-    await root.query('DELETE FROM home_banners WHERE id = ANY($1::uuid[])', [[first, second, uploadedId]]);
+    await root.query('DELETE FROM home_banners WHERE id = ANY($1::uuid[])', [[first, second, uploadedId, deletionId, draftDeletionId, competingId]]);
     await root.query('DELETE FROM admin_sessions WHERE admin_id=$1', [adminId]);
     await root.query('DELETE FROM admin_audit_events WHERE admin_id=$1', [adminId]);
     await root.query('DELETE FROM admin_users WHERE id=$1', [adminId]);
@@ -58,6 +59,8 @@ afterAll(async () => {
 
 const save = (id: string, input: BannerInput, guard = auth) =>
   admin.inject({ method: 'PUT', url: adminPath + '/' + id, headers: guard, payload: input });
+const remove = (id: string, revision: number, guard = auth) =>
+  admin.inject({ method: 'DELETE', url: adminPath + '/' + id, headers: guard, payload: { revision } });
 async function published() {
   const response = await api.inject({ url: listPath, headers });
   expect(response.statusCode).toBe(200);
@@ -98,6 +101,46 @@ it('requires trusted App identity, a valid admin session and CSRF, and rejects i
     { url: 'huahuoai://dubai?x=1&x=2' }, { url: 'huahuoai://dubai?x=%' }, { type: 'h5' as const, url: 'https://' }]) {
     expect((await save(randomUUID(), { ...input, ...patch })).statusCode).toBe(400);
   }
+});
+
+it('deletes published and draft banners with version checks, and audits concurrent retries only once', async () => {
+  const draft = { ...h5, title: '待删除的轮播图', enabled: false, sortOrder: 5, revision: 0 };
+  expect((await save(deletionId, draft)).statusCode).toBe(200);
+  expect((await save(deletionId, { ...draft, enabled: true, revision: 1 })).statusCode).toBe(200);
+
+  expect((await remove(deletionId, 2, {})).statusCode).toBe(401);
+  expect((await remove(deletionId, 2, { ...auth, 'x-csrf-token': 'wrong' })).statusCode).toBe(403);
+  expect((await remove(deletionId, 2, { ...auth, origin: 'http://wrong.test' })).statusCode).toBe(403);
+  expect((await remove(deletionId, 0)).statusCode).toBe(400);
+  const missing = await remove(randomUUID(), 1);
+  expect(missing.statusCode).toBe(404);
+  expect(missing.json().error.code).toBe('HOME_BANNER_NOT_FOUND');
+  const stale = await remove(deletionId, 1);
+  expect(stale.statusCode).toBe(409);
+  expect(stale.json().error.code).toBe('HOME_BANNER_REVISION_CONFLICT');
+  expect(await published()).toContainEqual({ ...h5, title: draft.title });
+
+  for (const result of await Promise.all([remove(deletionId, 2), remove(deletionId, 2)])) {
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json().data).toEqual({ deleted: true });
+  }
+  expect((await remove(deletionId, 1)).statusCode).toBe(409);
+  expect((await save(deletionId, draft)).statusCode).toBe(409);
+  expect((await save(deletionId, { ...draft, enabled: true, revision: 3 })).statusCode).toBe(409);
+  expect((await save(draftDeletionId, draft)).statusCode).toBe(200);
+  expect((await remove(draftDeletionId, 1)).statusCode).toBe(200);
+
+  const list = await admin.inject({ url: adminPath, headers: auth });
+  const ids = list.json().data.items.map((row: { id: string }) => row.id);
+  expect(ids).not.toContain(deletionId);
+  expect(ids).not.toContain(draftDeletionId);
+  expect(await published()).not.toContainEqual({ ...h5, title: draft.title });
+  const events = await root.query('SELECT target_id, reason FROM admin_audit_events WHERE admin_id=$1 AND action=$2',
+    [adminId, 'home_banner.delete']);
+  expect(events.rows).toHaveLength(2);
+  expect(events.rows.find(row => row.target_id === deletionId)?.reason).toBe(JSON.stringify({ revision: 3 }));
+  const row = await root.query('SELECT img_url, enabled, deleted_at FROM home_banners WHERE id=$1', [deletionId]);
+  expect(row.rows[0]).toMatchObject({ img_url: draft.img_url, enabled: false, deleted_at: expect.any(Date) });
 });
 
 it('stores selected image bytes with OSS and signs published URLs; failed and stale edits preserve the previous image', async () => {
@@ -144,5 +187,23 @@ it('stores selected image bytes with OSS and signs published URLs; failed and st
     expect((await submit({ revision: 1, enabled: false })).json().error.code).toBe('HOME_BANNER_IMAGE_UPLOAD_FAILED');
     expect((await root.query('SELECT revision, enabled, img_url FROM home_banners WHERE id=$1', [uploadedId])).rows[0])
       .toEqual({ revision: 1, enabled: true, img_url: unsigned });
+    const deleteObject = vi.spyOn(OSS.prototype, 'delete').mockRejectedValue(new Error('unexpected OSS deletion'));
+    try {
+      expect((await remove(uploadedId, 1)).statusCode).toBe(200);
+      expect(deleteObject).not.toHaveBeenCalled();
+    } finally { deleteObject.mockRestore(); }
   } finally { put.mockRestore(); }
+});
+
+it('only accepts one of a simultaneous edit and delete at the same revision', async () => {
+  const input = { ...card, revision: 0, title: '并发编辑和删除', enabled: true, sortOrder: 1 };
+  expect((await save(competingId, input)).statusCode).toBe(200);
+  const [edit, deletion] = await Promise.all([
+    save(competingId, { ...input, title: '更新后的标题', revision: 1 }), remove(competingId, 1),
+  ]);
+  expect([edit.statusCode, deletion.statusCode].sort()).toEqual([200, 409]);
+  const list = await admin.inject({ url: adminPath, headers: auth });
+  const item = list.json().data.items.find((row: { id: string }) => row.id === competingId);
+  if (edit.statusCode === 200) expect(item).toMatchObject({ title: '更新后的标题', revision: 2 });
+  else expect(item).toBeUndefined();
 });

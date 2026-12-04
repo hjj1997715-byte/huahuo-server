@@ -1,16 +1,21 @@
 {
   "version": 1,
-  "id": "20261203-home-banner-image-upload",
-  "baseRevision": "89781ca99732559988202bf28a89b15d8b6ccb69",
+  "id": "20261204-home-banner-management",
+  "baseRevision": "b6f6fde31e183aa2370b444d30e24c2129abe14c",
   "services": [
-    "admin"
+    "api-server",
+    "admin",
+    "worker",
+    "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261203-test-recorder-detail/verify-db.sql",
+    "migrations": [
+      "0016_home_banner_deletion.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261204-home-banner-management/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整管理后台新增和替换轮播图时的上传交互与尺寸校验，已有轮播记录和原图继续使用。"
+      "reason": "新增可为空的删除时间。历史轮播图沿用原状态；删除时下架并记录时间，原图保留。"
     }
   },
   "configuration": {

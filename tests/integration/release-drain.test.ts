@@ -13,14 +13,16 @@ import { buildApiServer } from '../../src/apps/api-server.js';
 import { hash } from '../../src/modules/tasks/model.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 
-const migrationUrl = process.env.TEST_DATABASE_MIGRATION_URL!;
-if (!migrationUrl || !/^huahuo_test_/.test(new URL(migrationUrl).pathname.slice(1))) throw new Error('TEST_DB_REQUIRED');
+const migrationUrl = process.env.TEST_DRAIN_DATABASE_MIGRATION_URL!;
+if (!migrationUrl || !/^\/huahuo_test_[a-f0-9]{32}_drain$/.test(new URL(migrationUrl).pathname)) throw new Error('TEST_DRAIN_DB_REQUIRED');
+const apiUrl = process.env.TEST_DRAIN_DATABASE_API_URL;
+const workerUrl = process.env.TEST_DRAIN_DATABASE_WORKER_URL;
 const env = { ...process.env, ...testJwtEnv, APP_ENV: 'test', LOG_LEVEL: 'silent', APP_TOKEN_SECRET: 'test-'.repeat(12),
   APP_PUBLIC_BASE_URL: 'http://localhost:3000', ENABLE_DEMO_TASKS: 'true',
   REDIS_KEY_PREFIX: 'release-' + randomUUID(), WORKER_QUEUES: 'content', TASK_LEASE_MS: '5000' };
-const apiConfig = loadConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL });
-const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL });
-const schedulerConfig = loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL });
+const apiConfig = loadConfig('api-server', { ...env, DATABASE_URL: apiUrl });
+const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: workerUrl });
+const schedulerConfig = loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DRAIN_DATABASE_SCHEDULER_URL });
 const root = poolFor(loadConfig('migrate', { DATABASE_URL: migrationUrl }));
 const apiPool = poolFor(apiConfig), workerPool = poolFor(workerConfig), schedulerPool = poolFor(schedulerConfig);
 const publisher = new QueuePublisher(schedulerConfig);
@@ -41,8 +43,7 @@ async function publish() {
   return id;
 }
 async function deliver(id: string) {
-  // Deliver only this fixture's outbox entry; the shared test DB also contains
-  // unrelated fixtures. Scheduler claim/repair is covered by tasks.test.ts.
+  // Deliver directly for the lease test. The handover test below uses the real scheduler.
   const row = (await root.query('SELECT id,task_id,attempts FROM task_outbox WHERE task_id=$1', [id])).rows[0];
   await publisher.publish({ ...row, queue: 'content' });
 }
@@ -73,7 +74,7 @@ it('drains one worker with live lease renewal while a replacement finishes new w
     expect(closed).toBe(false);
     expect(await state(first)).toMatchObject({ state: 'running', leased: true, attempt_no: 1 });
     expect(await state(second)).toMatchObject({ state: 'queued', attempt_no: 0 });
-    const nextConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL });
+    const nextConfig = loadConfig('worker', { ...env, DATABASE_URL: workerUrl });
     replacement = createTaskWorkers(workerPool, nextConfig);
     await until(async () => (await state(second)).state === 'succeeded');
     expect(closed).toBe(false);
@@ -89,7 +90,7 @@ it('updates all shared-queue consumers before API handover, including late reque
   // not compatibility between two historical images or an external gateway.
   const roleConfig = (role: 'api-server' | 'worker') => loadConfig(role, {
     ...env, BILLING_MODE: 'disabled',
-    DATABASE_URL: process.env[role === 'api-server' ? 'TEST_DATABASE_API_URL' : 'TEST_DATABASE_WORKER_URL'],
+    DATABASE_URL: role === 'api-server' ? apiUrl : workerUrl,
   });
   const oldApi = await buildApiServer({ config: roleConfig('api-server') });
   const nextApi = await buildApiServer({ config: roleConfig('api-server') });

@@ -1,40 +1,22 @@
 {
   "version": 1,
-  "id": "20261208-h5-container",
-  "baseRevision": "1af7e742acbc033f58ac4bf4ea2b5fb11ef33334",
+  "id": "20261208-public-api-prefix",
+  "baseRevision": "0f89520c4c01be605216b337881f378266c9d2ff",
   "services": [
-    "api-server",
-    "admin",
-    "worker",
-    "scheduler",
-    "h5"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新增 H5 静态页面独立容器，不读写数据库，无迁移或历史数据变更。"
+      "reason": "仅调整 API 公开路由前缀；不改变数据库结构、数据或任务载荷。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "H5_PUBLIC_BASE_URL",
-        "operation": "add",
-        "roles": [
-          "h5"
-        ],
-        "required": true,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [
-      "compose.yaml",
-      "src/config/h5.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261208-h5-container/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {

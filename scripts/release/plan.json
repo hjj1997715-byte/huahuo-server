@@ -1,27 +1,58 @@
 {
   "version": 1,
-  "id": "20261208-scene-template-variables",
-  "baseRevision": "7e3a01c956002083f320c44475422cd34053b7f7",
+  "id": "20261208-worker-outline-agent",
+  "baseRevision": "d16cdd4d2381f4f3f86c77b964e01c7766379fe7",
   "services": [
-    "api-server",
-    "admin",
     "worker",
-    "scheduler"
+    "api-server"
   ],
   "database": {
-    "migrations": [
-      "0025_scene_template_constants.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261208-scene-template-variables/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "只追加普通场景常量和运行提示词字段，旧场景默认无常量，旧运行无需回填。"
+      "reason": "测试 ACK 的共享运行账号已能读取会话状态，本期复用既有权限。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "RECORDING_OUTLINE_SERVICE_URL",
+        "operation": "remove",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "RECORDING_OUTLINE_SERVICE_TOKEN",
+        "operation": "remove",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "HUAHUO_AGENT_BASE_URL",
+        "operation": "change",
+        "roles": [
+          "api-server",
+          "worker"
+        ],
+        "required": true,
+        "hasDefault": false
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "src/config/config.ts",
+      "src/config/recording-outline.ts"
+    ],
+    "verifyFile": "scripts/release/changes/20261208-worker-outline-agent/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
